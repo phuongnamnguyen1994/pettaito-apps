@@ -88,6 +88,10 @@ function createWindow() {
 
   // link ngoài (Google Drive, web khác…) -> mở bằng trình duyệt; link trong app -> mở ngay trong cửa sổ
   win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith(`${SITE}/xem?`)) {
+      openViewer(url);
+      return { action: "deny" };
+    }
     if (url.startsWith(`${SITE}/team`) || url.startsWith(`${SITE}/clickon`)) {
       win.loadURL(url);
       return { action: "deny" };
@@ -188,6 +192,51 @@ async function toggleDock(appName) {
   refreshTrayMenu();
   return on;
 }
+// ---------------------------------------------------------------- Cửa sổ xem file riêng (PDF, ảnh…)
+// Cửa sổ tự do, không dính vào cửa sổ chính: kéo đi đâu cũng được, mở nhiều file cùng lúc, có zoom + kéo di chuyển.
+const viewers = new Set();
+function openViewer(url) {
+  url = String(url || "");
+  if (url.startsWith("/")) url = SITE + url;
+  if (!url.startsWith(`${SITE}/xem?`)) return;
+  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  const w = Math.min(1100, area.width - 80);
+  const h = Math.min(900, area.height - 60);
+  const off = (viewers.size % 6) * 28; // mở nhiều file: xếp lệch nhau
+  const v = new BrowserWindow({
+    width: w,
+    height: h,
+    x: area.x + Math.round((area.width - w) / 2) + off,
+    y: area.y + Math.round((area.height - h) / 2) + off,
+    minWidth: 360,
+    minHeight: 300,
+    title: "Xem file",
+    backgroundColor: "#090909",
+    icon: icon("icon.png"),
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      partition: "persist:pettaito", // dùng chung đăng nhập để mở được file
+      spellcheck: false,
+    },
+  });
+  viewers.add(v);
+  v.on("closed", () => viewers.delete(v));
+  v.loadURL(url);
+  v.webContents.setWindowOpenHandler(({ url: u }) => {
+    if (u.startsWith(`${SITE}/xem?`)) openViewer(u);
+    else if (u.startsWith(SITE)) openMain(u);
+    else shell.openExternal(u);
+    return { action: "deny" };
+  });
+  v.webContents.on("will-navigate", (e, u) => {
+    if (u.startsWith(`${SITE}/xem?`) || u.startsWith(`${SITE}/api/files/`)) return;
+    e.preventDefault();
+    if (u.startsWith(SITE)) openMain(u);
+    else shell.openExternal(u);
+  });
+}
+
 function openMain(url) {
   show();
   if (url && win) win.loadURL(url.startsWith("http") ? url : `${SITE}${url}`);
@@ -366,6 +415,7 @@ ipcMain.on("pt:claude-width", (_e, w) => claudePanel.setWidth(Number(w)));
 ipcMain.on("pt:claude-reload", () => claudePanel.reload());
 ipcMain.on("pt:mini-hide", () => mini && mini.hide());
 ipcMain.on("pt:open-main", (_e, url) => openMain(url));
+ipcMain.on("pt:open-viewer", (_e, url) => openViewer(url));
 ipcMain.handle("pt:focused", () => !!win && win.isVisible() && win.isFocused());
 
 app.whenReady().then(() => {
