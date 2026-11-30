@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld("ptNative", {
   toggleMini: () => ipcRenderer.send("pt:mini-toggle"),
   hideMini: () => ipcRenderer.send("pt:mini-hide"),
   openMain: (url) => ipcRenderer.send("pt:open-main", url),
+  /** mở file (PDF, ảnh…) trong cửa sổ xem riêng, tự do, có zoom + kéo di chuyển */
+  openViewer: (url) => ipcRenderer.send("pt:open-viewer", url),
   /** ghép dính Viber / Zalo cạnh cửa sổ Pettaito; trả về true nếu đang ghép */
   toggleDock: (app) => ipcRenderer.invoke("pt:dock-toggle", app),
   dockCurrent: () => ipcRenderer.invoke("pt:dock-current"),
