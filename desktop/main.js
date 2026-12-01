@@ -92,6 +92,10 @@ function createWindow() {
       openViewer(url);
       return { action: "deny" };
     }
+    if (isArtifact(url)) {
+      openArtifact(url);
+      return { action: "deny" };
+    }
     if (url.startsWith(`${SITE}/team`) || url.startsWith(`${SITE}/clickon`)) {
       win.loadURL(url);
       return { action: "deny" };
@@ -153,7 +157,8 @@ function createMini() {
   mini.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   mini.loadURL(`${SITE}/team/mini`);
   mini.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith(SITE)) openMain(url);
+    if (isArtifact(url)) openArtifact(url);
+    else if (url.startsWith(SITE)) openMain(url);
     else shell.openExternal(url);
     return { action: "deny" };
   });
@@ -225,6 +230,7 @@ function openViewer(url) {
   v.loadURL(url);
   v.webContents.setWindowOpenHandler(({ url: u }) => {
     if (u.startsWith(`${SITE}/xem?`)) openViewer(u);
+    else if (isArtifact(u)) openArtifact(u);
     else if (u.startsWith(SITE)) openMain(u);
     else shell.openExternal(u);
     return { action: "deny" };
@@ -233,6 +239,66 @@ function openViewer(url) {
     if (u.startsWith(`${SITE}/xem?`) || u.startsWith(`${SITE}/api/files/`)) return;
     e.preventDefault();
     if (u.startsWith(SITE)) openMain(u);
+    else shell.openExternal(u);
+  });
+}
+
+// ---------------------------------------------------------------- Cửa sổ artifact riêng (/team/artifact/<mã>)
+// Trang artifact (slide, checklist…) mở ở cửa sổ riêng như cửa sổ xem file: kéo đi đâu cũng được, thu nhỏ, đóng;
+// cửa sổ chính giữ nguyên trang chat. Mở lại đúng trang đang mở thì chỉ đưa cửa sổ đó lên trước.
+// Link có ?w=1 để trang biết đang ở cửa sổ riêng (không hiện nút "Quay lại" dành cho app bản cũ).
+const ARTIFACT_RE = /^https:\/\/pettaito\.com\/(team\/artifact|p)\/([A-Za-z0-9]{12,32})(?:[/?#]|$)/;
+const isArtifact = (url) => ARTIFACT_RE.test(String(url || ""));
+const artifacts = new Map(); // mã trang -> cửa sổ
+function openArtifact(url) {
+  const m = String(url || "").match(ARTIFACT_RE);
+  if (!m) return;
+  // /p/<mã>/<file> là file ảnh trong trang, không phải trang
+  if (m[1] === "p" && /^\/p\/[A-Za-z0-9]+\/[^/?#]/.test(new URL(url).pathname)) return shell.openExternal(url);
+  const id = m[2];
+  const had = artifacts.get(id);
+  if (had && !had.isDestroyed()) {
+    if (had.isMinimized()) had.restore();
+    had.show();
+    had.focus();
+    return;
+  }
+  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  const w = Math.min(1280, area.width - 80);
+  const h = Math.min(860, area.height - 60);
+  const off = (artifacts.size % 6) * 28;
+  const v = new BrowserWindow({
+    width: w,
+    height: h,
+    x: area.x + Math.round((area.width - w) / 2) + off,
+    y: area.y + Math.round((area.height - h) / 2) + off,
+    minWidth: 360,
+    minHeight: 300,
+    title: "Artifact",
+    backgroundColor: "#090909",
+    icon: icon("icon.png"),
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      partition: "persist:pettaito", // dùng chung đăng nhập
+      spellcheck: false,
+    },
+  });
+  artifacts.set(id, v);
+  v.on("closed", () => artifacts.delete(id));
+  v.loadURL(`${SITE}/team/artifact/${id}?w=1`);
+  v.webContents.setWindowOpenHandler(({ url: u }) => {
+    if (u.startsWith(`${SITE}/xem?`)) openViewer(u);
+    else if (isArtifact(u)) openArtifact(u);
+    else if (u.startsWith(SITE)) openMain(u);
+    else shell.openExternal(u);
+    return { action: "deny" };
+  });
+  v.webContents.on("will-navigate", (e, u) => {
+    if (u.startsWith(`${SITE}/team/artifact/${id}`) || u.startsWith(`${SITE}/login`)) return;
+    e.preventDefault();
+    if (isArtifact(u)) openArtifact(u);
+    else if (u.startsWith(SITE)) openMain(u);
     else shell.openExternal(u);
   });
 }
