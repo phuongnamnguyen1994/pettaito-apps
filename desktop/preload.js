@@ -43,6 +43,16 @@ contextBridge.exposeInMainWorld("ptNative", {
     ipcRenderer.on("pt:focus", f);
     return () => ipcRenderer.removeListener("pt:focus", f);
   },
+  /** tải file kiểu Chrome: trang nhận tiến trình / tải xong ({ id, name, state, received, total }) để hiện ô góc phải */
+  onDownload: (cb) => {
+    const f = (_e, d) => cb(d);
+    ipcRenderer.on("pt:download", f);
+    ipcRenderer.send("pt:download-ui");
+    return () => ipcRenderer.removeListener("pt:download", f);
+  },
+  openDownload: (id) => ipcRenderer.send("pt:download-open", id),
+  showDownload: (id) => ipcRenderer.send("pt:download-show", id),
+  cancelDownload: (id) => ipcRenderer.send("pt:download-cancel", id),
   onClaudePanel: (cb) => {
     const f = (_e, s) => cb(s);
     ipcRenderer.on("pt:claude-panel", f);

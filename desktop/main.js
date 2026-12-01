@@ -9,6 +9,7 @@ const updater = require("./updater");
 const dock = require("./dock");
 const claudePanel = require("./claude-panel");
 const focus = require("./focus");
+const downloads = require("./downloads");
 
 const SITE = "https://pettaito.com";
 let win = null;
@@ -315,6 +316,8 @@ function setupSession() {
     cb((details.requestingUrl || "").startsWith(SITE));
   });
   ses.setPermissionCheckHandler((wc, permission, origin) => (origin || "").startsWith(SITE));
+  // tải file: tự lưu vào Tải về + ô thông báo góc phải kiểu Chrome
+  downloads.setup(ses);
   // chia sẻ màn hình trong cuộc gọi: dùng bảng chọn của hệ thống (macOS 15+), máy khác: chia sẻ cả màn hình
   ses.setDisplayMediaRequestHandler(
     (req, cb) => {
