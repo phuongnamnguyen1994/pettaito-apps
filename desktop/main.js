@@ -10,6 +10,7 @@ const dock = require("./dock");
 const claudePanel = require("./claude-panel");
 const focus = require("./focus");
 const downloads = require("./downloads");
+const webTools = require("./web-tools");
 
 const SITE = "https://pettaito.com";
 let win = null;
@@ -485,6 +486,8 @@ ipcMain.on("pt:claude-reload", () => claudePanel.reload());
 ipcMain.on("pt:mini-hide", () => mini && mini.hide());
 ipcMain.on("pt:open-main", (_e, url) => openMain(url));
 ipcMain.on("pt:open-viewer", (_e, url) => openViewer(url));
+// web công cụ bên ngoài (Dreamina, Canva…) ở cửa sổ riêng, nhớ đăng nhập
+ipcMain.handle("pt:open-web-tool", (_e, key, url) => webTools.open(String(key || ""), url ? String(url) : undefined));
 ipcMain.handle("pt:focused", () => !!win && win.isVisible() && win.isFocused());
 
 app.whenReady().then(() => {
@@ -498,6 +501,7 @@ app.whenReady().then(() => {
     ]),
   );
   setupSession();
+  webTools.setup({ icon: icon("icon.png"), setupDownloads: (ses) => downloads.setup(ses) });
   createWindow();
   buildTray();
   focus.init(() => {

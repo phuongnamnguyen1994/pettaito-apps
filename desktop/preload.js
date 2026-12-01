@@ -25,6 +25,14 @@ contextBridge.exposeInMainWorld("ptNative", {
   openMain: (url) => ipcRenderer.send("pt:open-main", url),
   /** mở file (PDF, ảnh…) trong cửa sổ xem riêng, tự do, có zoom + kéo di chuyển */
   openViewer: (url) => ipcRenderer.send("pt:open-viewer", url),
+  /** mở web công cụ (Dreamina, Canva) ở cửa sổ riêng, đăng nhập 1 lần là nhớ; trả về true nếu mở được */
+  openWebTool: (key, url) => ipcRenderer.invoke("pt:open-web-tool", key, url),
+  /** ảnh vừa tải xong trong cửa sổ Canva / Topaz Web: { tool, name, bytes } */
+  onWebToolDownload: (cb) => {
+    const f = (_e, d) => cb(d);
+    ipcRenderer.on("pt:webtool-download", f);
+    return () => ipcRenderer.removeListener("pt:webtool-download", f);
+  },
   /** ghép dính Viber / Zalo cạnh cửa sổ Pettaito; trả về true nếu đang ghép */
   toggleDock: (app) => ipcRenderer.invoke("pt:dock-toggle", app),
   dockCurrent: () => ipcRenderer.invoke("pt:dock-current"),
