@@ -19,6 +19,17 @@ for (const f of fs.readdirSync(path.join(__dirname, "..", "assets", key))) fs.co
 fs.copyFileSync(path.join(__dirname, "..", "assets", "badge.png"), path.join(dst, "badge.png"));
 fs.writeFileSync(path.join(__dirname, "variant.json"), JSON.stringify(v, null, 2));
 
+// file .js đóng vào app: mọi file .js cạnh main.js trừ file dùng lúc build (thêm file mới là tự có, không quên được nữa)
+const CODE = fs.readdirSync(__dirname).filter((f) => f.endsWith(".js") && !["build.js", "sign-mac.js"].includes(f));
+// file nào require("./x") thì x phải nằm trong danh sách trên
+for (const f of CODE) {
+  for (const m of fs.readFileSync(path.join(__dirname, f), "utf8").matchAll(/require\(["']\.\/([^"']+)["']\)/g)) {
+    const dep = m[1].endsWith(".js") || m[1].endsWith(".json") ? m[1] : m[1] + ".js";
+    if (!CODE.includes(dep) && !["package.json", "variant.json"].includes(dep)) throw new Error(`${f} cần ./${dep} nhưng file đó không có`);
+  }
+}
+const MUST = [...CODE, "variant.json"].map((f) => "/" + f);
+
 const version = process.env.APP_VERSION || require("./package.json").version;
 const config = {
   appId: `com.pettaito.${v.slug}`,
@@ -26,7 +37,7 @@ const config = {
   copyright: "PetTaiTo",
   artifactName: `${v.name}-\${os}-\${arch}.\${ext}`,
   directories: { output: path.join("dist", key) },
-  files: ["main.js", "preload.js", "updater.js", "dock.js", "claude-panel.js", "focus.js", "downloads.js", "variant.json", "assets/**"],
+  files: [...CODE, "variant.json", "assets/**"],
   afterSign: "./sign-mac.js", // chữ ký cố định -> giữ quyền macOS qua các lần cập nhật
   extraMetadata: { version, productName: v.name },
   // link "pettaito-hub://" / "pettaito-clickon://" -> đưa vé đăng nhập Google từ Chrome về app
@@ -75,16 +86,16 @@ if (process.platform === "darwin") {
     const archs = execSync(`lipo -archs "${app}/Contents/MacOS/${v.name}"`).toString().trim().split(/\s+/).sort().join(" ");
     must(archs === arch.split(" ").sort().join(" "), `${dir}: chip ${archs}`);
     const files = asarOf(path.join(app, "Contents/Resources/app.asar"));
-    for (const f of ["/main.js", "/preload.js", "/updater.js", "/dock.js", "/claude-panel.js", "/downloads.js", "/variant.json"]) must(files.includes(f), `${dir}: có ${f}`);
+    for (const f of MUST) must(files.includes(f), `${dir}: có ${f}`);
     const plist = fs.readFileSync(path.join(app, "Contents/Info.plist"), "utf8");
     must(plist.includes(`pettaito-${v.slug}`), `${dir}: đăng ký link đăng nhập pettaito-${v.slug}://`);
   }
   for (const a of ["arm64"]) must(fs.existsSync(path.join(out, `${v.name}-mac-${a}.dmg`)), `có file ${v.name}-mac-${a}.dmg`);
 } else if (process.platform === "win32") {
   const files = asarOf(path.join(out, "win-unpacked", "resources", "app.asar"));
-  for (const f of ["/main.js", "/preload.js", "/updater.js", "/dock.js", "/claude-panel.js", "/downloads.js", "/variant.json"]) must(files.includes(f), `win: có ${f}`);
+  for (const f of MUST) must(files.includes(f), `win: có ${f}`);
   must(fs.existsSync(path.join(out, `${v.name}-win-x64.exe`)), `có file ${v.name}-win-x64.exe`);
 }
 // chạy thử phần tự cập nhật bằng Node (cú pháp + nạp được)
-execSync(`node --check "${path.join(__dirname, "updater.js")}" && node --check "${path.join(__dirname, "main.js")}" && node --check "${path.join(__dirname, "downloads.js")}"`, { stdio: "inherit" });
+for (const f of CODE) execSync(`node --check "${path.join(__dirname, f)}"`, { stdio: "inherit" });
 console.log("✓ Tự kiểm tra xong");
