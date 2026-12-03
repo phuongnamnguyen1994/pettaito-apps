@@ -17,6 +17,7 @@ const focus = require("./focus");
 const downloads = require("./downloads");
 const webTools = require("./web-tools");
 const subHub = require("./sub-hub");
+const saveFolder = require("./save-folder");
 
 const SITE = "https://pettaito.com";
 let win = null;
@@ -578,6 +579,8 @@ function openWebTool(key, url) {
   if (key === "topaz" && subHub.open("topaz", url)) return true;
   return webTools.open(key, url);
 }
+// lưu file vào thư mục con (AI ClickOn)
+saveFolder.setup();
 ipcMain.handle("pt:focused", () => !!win && win.isVisible() && win.isFocused());
 
 app.whenReady().then(() => {

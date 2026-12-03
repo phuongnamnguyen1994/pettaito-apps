@@ -39,6 +39,14 @@ function migrateOnce() {
       }
     }
   }
+  // thư mục lưu ô cắt đã chọn ở app chính
+  try {
+    const sf = path.join(app.getPath("appData"), variant.hubName, "save-folders.json");
+    if (role === "aiclickon" && fs.existsSync(sf)) {
+      fs.mkdirSync(dst, { recursive: true });
+      fs.copyFileSync(sf, path.join(dst, "save-folders.json"));
+    }
+  } catch {}
   try {
     fs.mkdirSync(dst, { recursive: true });
     fs.writeFileSync(mark, new Date().toISOString());
@@ -210,6 +218,8 @@ function setupIpc() {
     return webTools.open(key, url ? String(url) : undefined);
   });
   // các việc chỉ app chính có (khung Claude, ghép dính, thu nhỏ…): trả lời rỗng cho trang khỏi treo
+  // lưu ô cắt vào thư mục con (AI ClickOn) — giống app chính
+  require("./save-folder").setup();
   for (const ch of ["pt:dock-toggle", "pt:dock-current", "pt:claude-toggle", "pt:claude-open", "pt:focus-get"]) ipcMain.handle(ch, () => null);
 }
 
