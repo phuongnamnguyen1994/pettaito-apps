@@ -579,7 +579,10 @@ app.whenReady().then(() => {
   try {
     globalShortcut.register("CommandOrControl+Shift+Space", toggleMini);
   } catch {}
-  app.on("activate", show);
+  // bấm thông báo "Đã tải xong" -> mở Finder, không bật cửa sổ Pettaito đè lên
+  app.on("activate", () => {
+    if (!downloads.openingFolder()) show();
+  });
   updater.start(variant.name, () => refreshTrayMenu());
   // mở app bằng link đăng nhập (Windows: nằm trong argv; Mac: open-url trước khi sẵn sàng)
   const link = pendingAuth || process.argv.find((a) => a.startsWith(`${SCHEME}://`));
