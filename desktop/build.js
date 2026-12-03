@@ -106,7 +106,7 @@ if (process.platform === "darwin") {
       execSync(`codesign --verify "${sub}"`, { stdio: "inherit" }); // không --strict: Frameworks là symlink dùng chung
       let out = "";
       try {
-        out = execSync(`"${exe}"`, { env: { ...process.env, PT_SELFTEST: "1" }, timeout: 120_000, stdio: ["ignore", "pipe", "pipe"] }).toString();
+        out = execSync(`"${exe}"`, { env: { ...process.env, PT_SELFTEST: "1", ELECTRON_ENABLE_LOGGING: "1", ELECTRON_ENABLE_STACK_DUMPING: "1" }, timeout: 120_000, stdio: ["ignore", "pipe", "pipe"] }).toString();
       } catch (e) {
         out = `status=${e.status} signal=${e.signal}\n` + String(e.stdout || "") + String(e.stderr || "") + String(e.message || "");
       }
@@ -114,7 +114,7 @@ if (process.platform === "darwin") {
       if (!out.includes("PT_SELFTEST")) {
         // chạy thử thất bại: in thêm thông tin để tìm lỗi
         try {
-          console.log(execSync(`codesign -dvv "${sub}" 2>&1; ls -la "${sub}/Contents" "${sub}/Contents/MacOS"; log show --last 2m --predicate 'process == "kernel" AND eventMessage CONTAINS "${v.name}"' 2>/dev/null | tail -20`).toString());
+          console.log(execSync(`codesign -dvv "${sub}" 2>&1; ls -la "${sub}/Contents" "${sub}/Contents/MacOS"; R=$(ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -1); echo "== $R"; [ -n "$R" ] && head -c 6000 "$R"`).toString());
         } catch {}
       }
       must(out.includes(`PT_SELFTEST ${role} OK ${R.name}`), `${R.name}: mở thử chạy được`);
