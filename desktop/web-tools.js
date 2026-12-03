@@ -27,6 +27,18 @@ const hostOk = (tool, url) => {
   }
 };
 
+// trang đăng nhập (Google, TikTok, passport…): vẫn mở cửa sổ bật lên như trình duyệt, để web nhận kết quả đăng nhập
+const LOGIN_HOSTS = ["google.com", "facebook.com", "apple.com", "tiktok.com", "auth0.com", "microsoft.com", "live.com", "microsoftonline.com"];
+const isLogin = (url) => {
+  try {
+    const x = new URL(url);
+    if (LOGIN_HOSTS.some((d) => x.hostname === d || x.hostname.endsWith("." + d))) return true;
+    return /(^|[./_-])(login|signin|sign-in|oauth|passport|sso|auth)([./_?-]|$)/i.test(x.hostname + x.pathname);
+  } catch {
+    return false;
+  }
+};
+
 const wins = new Map(); // tên -> cửa sổ
 let iconPath = null;
 let onDownloadSetup = null;
@@ -115,10 +127,33 @@ function open(key, url) {
   }
   v.loadURL(target);
   // cửa sổ bật lên: đăng nhập / chọn tài khoản thì mở trong app (cùng ngăn), còn lại mở trình duyệt thật
+  // Nam muốn mọi thứ nằm trong 1 cửa sổ: trang của chính web đó (vd Dreamina -> Canvas) mở luôn trong cửa sổ này,
+  // chỉ cửa sổ đăng nhập mới bật riêng (đăng nhập xong web tự đóng nó).
   v.webContents.setWindowOpenHandler(({ url: u }) => {
+    if (hostOk(tool, u) && !isLogin(u)) {
+      v.loadURL(u);
+      return { action: "deny" };
+    }
     if (hostOk(tool, u) || u === "about:blank") return { action: "allow", overrideBrowserWindowOptions: popupOpts(key) };
     shell.openExternal(u);
     return { action: "deny" };
+  });
+  // cửa sổ mở trống rồi mới chuyển trang: chuyển sang trang thường của web thì đóng nó, mở trong cửa sổ chính
+  v.webContents.on("did-create-window", (child) => {
+    const wc = child.webContents;
+    const check = (e, u0, _inPlace, isMain0) => {
+      const u = u0 || (e && e.url);
+      const isMain = isMain0 !== undefined ? isMain0 : e && e.isMainFrame;
+      if (isMain === false || !u || u === "about:blank") return;
+      wc.removeListener("did-start-navigation", check);
+      if (hostOk(tool, u) && !isLogin(u) && !v.isDestroyed()) {
+        setImmediate(() => {
+          if (!child.isDestroyed()) child.destroy();
+          v.loadURL(u);
+        });
+      }
+    };
+    wc.on("did-start-navigation", check);
   });
   return true;
 }
