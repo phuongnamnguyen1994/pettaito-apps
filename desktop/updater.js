@@ -92,7 +92,7 @@ function install(name) {
       while kill -0 ${process.pid} 2>/dev/null; do sleep 0.5; done
       MNT=$(hdiutil attach -nobrowse -readonly "${file}" | awk -F'\\t' '/\\/Volumes\\//{print $NF; exit}')
       SRC=$(ls -d "$MNT"/*.app | head -1)
-      if [ -n "$SRC" ]; then rm -rf "${appPath}" && cp -R "$SRC" "${appPath}"; xattr -cr "${appPath}" 2>/dev/null; fi
+      if [ -n "$SRC" ]; then rm -rf "${appPath}" && ditto "$SRC" "${appPath}"; xattr -cr "${appPath}" 2>/dev/null; fi
       hdiutil detach "$MNT" -quiet
       open "${appPath}"`;
     spawn("/bin/bash", ["-c", script], { detached: true, stdio: "ignore" }).unref();

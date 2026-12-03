@@ -1,7 +1,8 @@
 // Lúc đóng gói (chỉ Mac): tạo các app con có icon Dock riêng bên trong app chính — xem sub-roles.js.
 //   ClickOn.app/Contents/Helpers/AI ClickOn.app
 //     Contents/MacOS/ClickOn      bản chép file chạy nhỏ của app chính
-//     Contents/Frameworks  ->     ../../../Frameworks (dùng chung bộ chạy Electron, không tốn thêm ~250MB)
+//     Contents/Frameworks         liên kết cứng (hard link) tới Frameworks của app chính: dùng chung bộ chạy Electron,
+//                                 không tốn thêm ~250MB. (Symlink không được: Electron báo lỗi và tắt ngay.)
 //     Contents/Resources/app.asar code giống app chính, chỉ khác tên app + variant.json có { role }
 //     Contents/Resources/sub.icns icon riêng
 // Giữ CFBundleName / tên file chạy như app chính (Electron tìm "ClickOn Helper.app" theo tên này);
@@ -41,7 +42,7 @@ async function makeSubApps(appPath, variant, signArgs) {
     fs.mkdirSync(path.join(inner, "Contents", "Resources"), { recursive: true });
     fs.copyFileSync(path.join(appPath, "Contents", "MacOS", exe), path.join(inner, "Contents", "MacOS", exe));
     fs.chmodSync(path.join(inner, "Contents", "MacOS", exe), 0o755);
-    fs.symlinkSync("../../../Frameworks", path.join(inner, "Contents", "Frameworks"));
+    sh("pax", ["-rwl", "Frameworks", path.join(inner, "Contents")], { cwd: path.join(appPath, "Contents") });
 
     // Info.plist: chép của app chính rồi đổi mã app, tên hiện, icon; bỏ link đăng nhập (chỉ app chính nhận)
     const ip = path.join(inner, "Contents", "Info.plist");

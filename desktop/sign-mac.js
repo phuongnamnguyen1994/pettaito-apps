@@ -22,12 +22,11 @@ exports.default = async function afterSign(ctx) {
   if (subs.length) {
     // ký lại vỏ app chính (không --deep để giữ nguyên chữ ký app con vừa ký)
     execSync(`codesign --force --timestamp=none --sign "${id || "-"}" ${kc} "${app}"`, { stdio: "inherit" });
-    // không dùng --strict cho app con: --strict cấm symlink trỏ ra ngoài bundle (Frameworks dùng chung), chạy thật thì không sao
-    for (const s of subs) execSync(`codesign --verify "${s}"`, { stdio: "inherit" });
+    for (const s of subs) execSync(`codesign --verify --strict "${s}"`, { stdio: "inherit" });
   }
 
   if (!id) return;
-  execSync(`codesign --verify --deep ${subs.length ? "" : "--strict"} "${app}"`, { stdio: "inherit" });
+  execSync(`codesign --verify --deep --strict "${app}"`, { stdio: "inherit" });
   const info = execSync(`codesign -dvv "${app}" 2>&1`).toString();
   if (!/Authority=PetTaiTo Code Signing/.test(info)) throw new Error("KIỂM TRA THẤT BẠI: app chưa được ký bằng chữ ký cố định");
   console.log("✓ Ký bằng chữ ký cố định PetTaiTo Code Signing");
