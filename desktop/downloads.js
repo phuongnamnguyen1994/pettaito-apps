@@ -41,10 +41,26 @@ function pageShows(wc) {
   return !!w && w.isVisible() && !w.isMinimized();
 }
 
+// Thông báo phải được giữ lại (Set) cho tới khi bấm / đóng: nếu bị dọn bộ nhớ thì bấm vào macOS chỉ mở app Pettaito,
+// không chạy tới đoạn mở thư mục (lỗi anh Nam báo 03/12).
+const notes = new Set();
+let folderClickAt = 0;
+/** true ngay sau khi bấm thông báo tải xong: main.js bỏ qua việc tự bật cửa sổ Pettaito (sự kiện "activate") */
+const openingFolder = () => Date.now() - folderClickAt < 2000;
+
 function notifyDone(d) {
   if (!Notification.isSupported()) return;
   const note = new Notification({ title: "Đã tải xong", body: `${path.basename(d.path)}\nBấm để mở thư mục`, silent: true });
-  note.on("click", () => shell.showItemInFolder(d.path));
+  notes.add(note);
+  const drop = () => notes.delete(note);
+  note.on("click", () => {
+    folderClickAt = Date.now();
+    drop();
+    // macOS bật app Pettaito lên trước khi báo "click" -> chờ một chút rồi mới mở Finder để Finder nằm trên cùng
+    setTimeout(() => shell.showItemInFolder(d.path), 250);
+  });
+  note.on("close", drop);
+  note.on("failed", drop);
   note.show();
 }
 
@@ -111,4 +127,4 @@ ipcMain.on("pt:download-drag", (e, id) => {
   e.sender.startDrag({ file: d.path, icon });
 });
 
-module.exports = { setup };
+module.exports = { setup, openingFolder };
