@@ -30,7 +30,7 @@ contextBridge.exposeInMainWorld("ptNative", {
   /** mở web công cụ (Dreamina, Canva) ở cửa sổ riêng, đăng nhập 1 lần là nhớ; trả về true nếu mở được */
   openWebTool: (key, url) => ipcRenderer.invoke("pt:open-web-tool", key, url),
   /** gửi ảnh sang Topaz Web / Canva: mở web đó và đặt sẵn ảnh vào trang; files = [{ name, bytes }] */
-  sendToWebTool: (key, files) => ipcRenderer.invoke("pt:web-tool-send", key, files),
+  sendToWebTool: (key, files, url) => ipcRenderer.invoke("pt:web-tool-send", key, files, url),
   /** lưu file vào thư mục trên máy, tạo được thư mục con (trình duyệt không làm được) */
   folderDefault: () => ipcRenderer.invoke("pt:folder-default"),
   pickFolder: (start) => ipcRenderer.invoke("pt:folder-pick", start),
