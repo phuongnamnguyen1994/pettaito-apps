@@ -114,7 +114,7 @@ if (process.platform === "darwin") {
       if (!out.includes("PT_SELFTEST")) {
         // chạy thử thất bại: in thêm thông tin để tìm lỗi
         try {
-          console.log(execSync(`codesign -dvv "${sub}" 2>&1; ls -la "${sub}/Contents" "${sub}/Contents/MacOS"; sleep 3; R=$(ls -t ~/Library/Logs/DiagnosticReports/*.ips /Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -1); echo "== $R"; if [ -n "$R" ]; then python3 -c "import json,sys;t=open(sys.argv[1]).read().split(chr(10),1)[1];d=json.loads(t);print(json.dumps(d.get('exception')),d.get('asi'),d.get('termination'));th=[x for x in d['threads'] if x.get('triggered')][0];im=d['usedImages'];[print(im[f['imageIndex']].get('name'),f.get('symbol'),f.get('imageOffset')) for f in th['frames'][:25]]" "$R"; fi; true`).toString());
+          console.log(execSync(`bash "${path.join(__dirname, "diag-sub.sh")}" "${app}" "${sub}"`, { timeout: 180_000 }).toString());
         } catch {}
       }
       must(out.includes(`PT_SELFTEST ${role} OK ${R.name}`), `${R.name}: mở thử chạy được`);
