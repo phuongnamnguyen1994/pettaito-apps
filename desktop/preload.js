@@ -61,6 +61,8 @@ contextBridge.exposeInMainWorld("ptNative", {
   openDownload: (id) => ipcRenderer.send("pt:download-open", id),
   showDownload: (id) => ipcRenderer.send("pt:download-show", id),
   cancelDownload: (id) => ipcRenderer.send("pt:download-cancel", id),
+  /** kéo file đã tải từ ô "Tải về gần đây" ra Finder / màn hình / app khác */
+  dragDownload: (id) => ipcRenderer.send("pt:download-drag", id),
   onClaudePanel: (cb) => {
     const f = (_e, s) => cb(s);
     ipcRenderer.on("pt:claude-panel", f);
