@@ -2,7 +2,7 @@
 // - Tự lưu vào thư mục Tải về (trùng tên thì thêm " (1)", " (2)"…), không hỏi chỗ lưu.
 // - Báo tiến trình / tải xong cho trang web (ô thông báo góc trên bên phải, trang tự vẽ).
 // - Trang chưa có ô thông báo (web cũ) hoặc cửa sổ đang ẩn -> thông báo hệ thống, bấm vào mở thư mục chứa file.
-const { app, ipcMain, shell, Notification, BrowserWindow } = require("electron");
+const { app, ipcMain, shell, Notification, BrowserWindow, nativeImage } = require("electron");
 const path = require("path");
 const fs = require("fs");
 
@@ -68,6 +68,7 @@ function setup(ses) {
       d.state = state; // completed | cancelled | interrupted
       send(id);
       if (state !== "completed") return;
+      prepIcon(id, file); // làm sẵn ảnh thu nhỏ để kéo file ra ngoài
       if (process.platform === "darwin") app.dock?.downloadFinished(file); // icon Tải về trên Dock nhảy lên
       if (!pageShows(wc)) notifyDone(d);
     });
@@ -91,6 +92,23 @@ ipcMain.on("pt:download-show", (_e, id) => {
 ipcMain.on("pt:download-cancel", (_e, id) => {
   const d = items.get(String(id));
   if (d && d.state === "progressing") d.item.cancel();
+});
+
+// kéo file đã tải xong ra Finder / màn hình / app khác (như Chrome); hình kéo theo = ảnh thu nhỏ của file
+const dragIcons = new Map(); // id -> nativeImage
+async function prepIcon(id, file) {
+  let img = null;
+  try {
+    if (nativeImage.createThumbnailFromPath) img = await nativeImage.createThumbnailFromPath(file, { width: 96, height: 96 });
+  } catch {}
+  if (!img || img.isEmpty()) img = nativeImage.createFromPath(path.join(__dirname, "assets", "icon.png")).resize({ width: 64, height: 64 });
+  dragIcons.set(id, img);
+}
+ipcMain.on("pt:download-drag", (e, id) => {
+  const d = items.get(String(id));
+  if (!d || d.state !== "completed" || !fs.existsSync(d.path)) return;
+  const icon = dragIcons.get(String(id)) || nativeImage.createFromPath(path.join(__dirname, "assets", "icon.png")).resize({ width: 64, height: 64 });
+  e.sender.startDrag({ file: d.path, icon });
 });
 
 module.exports = { setup };
