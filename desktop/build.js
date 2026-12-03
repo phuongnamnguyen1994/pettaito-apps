@@ -147,6 +147,28 @@ if (process.platform === "darwin") {
         }
         must(o.includes(`PT_SELFTEST ${role} OK`), `${R.name}: chạy được sau khi cài từ .dmg`);
       }
+      // chạy app chính đã cài, rồi app con nối vào app chính nhận đăng nhập
+      const hubExe = path.join(inst, `${v.name}.app/Contents/MacOS`, v.name);
+      const hub = require("child_process").spawn(hubExe, [], { stdio: "ignore" });
+      try {
+        const sock = path.join(require("os").homedir(), "Library/Application Support", v.name, "sub.sock");
+        for (let i = 0; i < 60 && !fs.existsSync(sock); i++) execSync("sleep 0.5");
+        must(fs.existsSync(sock), "app chính mở ổ cắm nội bộ cho app con");
+        for (const role of v.subs) {
+          const R = ROLES[role];
+          const exe = path.join(inst, `${v.name}.app/Contents/Helpers/${R.name}.app/Contents/MacOS`, v.name);
+          let o = "";
+          try {
+            o = execSync(`"${exe}"`, { env: { ...process.env, PT_HUBTEST: "1" }, timeout: 60_000, stdio: ["ignore", "pipe", "pipe"] }).toString();
+          } catch (e) {
+            o = String(e.stdout || "") + String(e.stderr || "");
+          }
+          if (!o.includes(`PT_HUBTEST ${role} OK`)) console.log(o.split("\n").slice(-20).join("\n"));
+          must(o.includes(`PT_HUBTEST ${role} OK`), `${R.name}: nối được app chính, nhận đăng nhập`);
+        }
+      } finally {
+        hub.kill();
+      }
     } finally {
       execSync(`hdiutil detach "${mnt}" -quiet || true`);
     }

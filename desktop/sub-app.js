@@ -13,6 +13,8 @@ const SITE = "https://pettaito.com";
 const role = variant.role;
 const R = ROLES[role];
 const SELFTEST = process.env.PT_SELFTEST === "1";
+const HUBTEST = process.env.PT_HUBTEST === "1"; // kiểm tra lúc đóng gói: nối được app chính + nhận đăng nhập
+let gotCookies = false;
 let hub = null; // send() tới app chính
 let mainWin = null;
 let webTools = null;
@@ -92,6 +94,7 @@ async function onHubMsg(m, cookiesIn) {
   const ses = session.fromPartition("persist:pettaito");
   if (m.t === "cookies") {
     for (const c of m.list || []) await ses.cookies.set(c).catch(() => {});
+    gotCookies = true;
     cookiesIn();
   } else if (m.t === "cookie" && m.cookie) {
     if (m.removed) await ses.cookies.remove(m.cookie.url, m.cookie.name).catch(() => {});
@@ -226,7 +229,7 @@ function setupIpc() {
 // ---------------------------------------------------------------- chạy
 function run() {
   app.setName(R.name);
-  if (!SELFTEST) {
+  if (!SELFTEST && !HUBTEST) {
     if (!app.requestSingleInstanceLock()) {
       app.quit();
       return;
@@ -260,6 +263,10 @@ function run() {
     });
     const ok = await connectHub();
     if (!ok) console.error("không nối được app chính");
+    if (HUBTEST) {
+      console.log(`PT_HUBTEST ${role} ${ok && gotCookies ? "OK" : "FAIL"}`);
+      return app.exit(ok && gotCookies ? 0 : 1);
+    }
     // chưa có lệnh mở nào từ app chính (vd bấm icon ghim trên Dock) -> mở trang mặc định
     setTimeout(() => {
       if (!BrowserWindow.getAllWindows().some((w) => !w.isDestroyed())) openHere(null);
