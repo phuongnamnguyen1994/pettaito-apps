@@ -5,6 +5,7 @@
 // - Cửa sổ bật lên để đăng nhập (Google, TikTok…) mở ngay trong cùng ngăn, xong tự đóng.
 const { BrowserWindow, screen, shell, session } = require("electron");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 
 const TOOLS = {
@@ -87,8 +88,84 @@ function popupOpts(key) {
   return { webPreferences: { partition: `persist:web-${key}`, spellcheck: false }, autoHideMenuBar: true, icon: iconPath };
 }
 
-/** Mở (hoặc đưa lên trước) cửa sổ web công cụ. url (tuỳ chọn) phải thuộc đúng web đó. */
-function open(key, url) {
+/* ---------- gửi ảnh từ AI ClickOn thẳng vào trang web công cụ (Topaz Web, Canva) ----------
+   Trang pettaito.com gửi bytes ảnh -> app ghi ra file tạm -> mở cửa sổ web -> khi trang sẵn sàng thì đặt file vào
+   ô chọn ảnh của trang (như người dùng tự chọn file), không có ô chọn thì thả ảnh vào giữa trang. */
+const SEND_DIR = path.join(os.tmpdir(), "pettaito-webtool");
+const IMG = /\.(png|jpe?g|webp|tiff?)$/i;
+
+/** ghi ảnh ra file tạm, trả về danh sách đường dẫn (tự xoá sau 15 phút) */
+function writeTemp(files) {
+  fs.mkdirSync(SEND_DIR, { recursive: true });
+  const out = [];
+  for (const f of (Array.isArray(files) ? files : []).slice(0, 30)) {
+    const name = String((f && f.name) || "anh.png").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, "-").replace(/^\.+/, "").slice(0, 120) || "anh.png";
+    if (!IMG.test(name) || !f.bytes) continue;
+    const dir = fs.mkdtempSync(path.join(SEND_DIR, "s-"));
+    const p = path.join(dir, name);
+    fs.writeFileSync(p, Buffer.from(f.bytes));
+    out.push(p);
+    setTimeout(() => fs.rm(dir, { recursive: true, force: true }, () => {}), 15 * 60 * 1000).unref?.();
+  }
+  return out;
+}
+const tempOk = (p) => typeof p === "string" && path.resolve(p).startsWith(SEND_DIR + path.sep) && IMG.test(p);
+
+function mimeOf(p) {
+  return /\.png$/i.test(p) ? "image/png" : /\.webp$/i.test(p) ? "image/webp" : /\.tiff?$/i.test(p) ? "image/tiff" : "image/jpeg";
+}
+// chạy trong trang web công cụ: chờ ô chọn file xuất hiện rồi đặt ảnh vào
+const INJECT = `(async (F) => {
+  const files = F.map((f) => new File([Uint8Array.from(atob(f.b64), (c) => c.charCodeAt(0))], f.name, { type: f.type }));
+  const pack = (list) => { const d = new DataTransfer(); list.forEach((x) => d.items.add(x)); return d; };
+  for (let i = 0; i < 40; i++) {
+    const inp = [...document.querySelectorAll('input[type=file]')].find((x) => !x.disabled && (!x.accept || /image|png|jpe?g|\\*/i.test(x.accept)));
+    if (inp) {
+      inp.files = pack(inp.multiple ? files : files.slice(0, 1)).files;
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+      return 'input';
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  const dt = pack(files), el = document.elementFromPoint(innerWidth / 2, innerHeight / 2) || document.body;
+  for (const t of ['dragenter', 'dragover', 'drop']) el.dispatchEvent(new DragEvent(t, { bubbles: true, cancelable: true, dataTransfer: dt }));
+  return 'drop';
+})`;
+
+/** đặt ảnh vào trang khi trang tải xong; trang đăng nhập thì chờ tới trang sau (tối đa 5 phút) */
+function deliver(v, key, paths) {
+  paths = (paths || []).filter(tempOk);
+  if (!paths.length || !v || v.isDestroyed()) return;
+  let data;
+  try {
+    data = paths.map((p) => ({ name: path.basename(p), type: mimeOf(p), b64: fs.readFileSync(p).toString("base64") }));
+  } catch {
+    return;
+  }
+  const wc = v.webContents;
+  let done = false, busy = false;
+  const stop = () => {
+    done = true;
+    wc.removeListener("did-finish-load", tryNow);
+  };
+  const tryNow = async () => {
+    if (done || busy || v.isDestroyed()) return;
+    if (isLogin(wc.getURL())) return; // đăng nhập xong mới gửi
+    busy = true;
+    try {
+      const r = await wc.executeJavaScript(`${INJECT}(${JSON.stringify(data)})`, true);
+      if (r === "input" || r === "drop") stop();
+    } catch {}
+    busy = false;
+  };
+  wc.on("did-finish-load", tryNow);
+  setTimeout(stop, 5 * 60 * 1000);
+  if (!wc.isLoading()) tryNow();
+}
+
+/** Mở (hoặc đưa lên trước) cửa sổ web công cụ. url (tuỳ chọn) phải thuộc đúng web đó. files: ảnh cần gửi vào trang. */
+function open(key, url, files) {
   const tool = TOOLS[key];
   if (!tool) return false;
   const target = url && hostOk(tool, url) ? url : tool.home;
@@ -98,6 +175,7 @@ function open(key, url) {
     if (url && hostOk(tool, url)) had.loadURL(target);
     had.show();
     had.focus();
+    deliver(had, key, files);
     return true;
   }
   sessionFor(key);
@@ -155,7 +233,8 @@ function open(key, url) {
     };
     wc.on("did-start-navigation", check);
   });
+  deliver(v, key, files);
   return true;
 }
 
-module.exports = { setup, open, TOOLS };
+module.exports = { setup, open, writeTemp, TOOLS, INJECT };

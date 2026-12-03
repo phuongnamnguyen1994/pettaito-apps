@@ -99,7 +99,7 @@ async function onHubMsg(m, cookiesIn) {
   } else if (m.t === "cookie" && m.cookie) {
     if (m.removed) await ses.cookies.remove(m.cookie.url, m.cookie.name).catch(() => {});
     else await ses.cookies.set(m.cookie).catch(() => {});
-  } else if (m.t === "open") openHere(m.url);
+  } else if (m.t === "open") openHere(m.url, m.files);
   else if (m.t === "download") localDownload(m);
   else if (m.t === "quit") app.quit();
 }
@@ -119,10 +119,10 @@ function localDownload(d) {
 }
 
 // ---------------------------------------------------------------- cửa sổ
-function openHere(url) {
+function openHere(url, files) {
   if (app.isReady()) app.focus({ steal: true }); // bấm từ app chính -> đưa app con lên trước
   if (role === "aiclickon") return openAiClickOn(url);
-  webTools.open(R.tool, url || undefined);
+  webTools.open(R.tool, url || undefined, Array.isArray(files) ? files : undefined);
 }
 
 function openAiClickOn(url) {
@@ -219,6 +219,17 @@ function setupIpc() {
       return !!hub;
     }
     return webTools.open(key, url ? String(url) : undefined);
+  });
+  // AI ClickOn gửi ảnh sang Topaz Web / Canva: ghi file tạm, Topaz là app con khác -> nhờ app chính chuyển
+  ipcMain.handle("pt:web-tool-send", (_e, key, files) => {
+    key = String(key || "");
+    if (!webTools.TOOLS[key]) return false;
+    const paths = webTools.writeTemp(files);
+    if (ROLES[key] && key !== role) {
+      hub?.({ t: "web-tool", key, files: paths });
+      return !!hub;
+    }
+    return webTools.open(key, undefined, paths);
   });
   // các việc chỉ app chính có (khung Claude, ghép dính, thu nhỏ…): trả lời rỗng cho trang khỏi treo
   // lưu ô cắt vào thư mục con (AI ClickOn) — giống app chính

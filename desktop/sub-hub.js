@@ -28,12 +28,12 @@ function launch(role) {
 }
 
 /** mở trang trong app con (mở app con nếu chưa chạy); trả về true nếu đã giao cho app con */
-function open(role, url) {
+function open(role, url, files) {
   if (!has(role)) return false;
   const send = peers.get(role);
-  if (send) send({ t: "open", url: url || null });
+  if (send) send({ t: "open", url: url || null, files: files || undefined });
   else {
-    pending.set(role, url || null);
+    pending.set(role, { url: url || null, files: files || undefined });
     launch(role);
   }
   return true;
@@ -74,16 +74,16 @@ function onPeer(sock) {
       if (old && old !== send) old({ t: "quit" });
       launching.delete(role);
       send({ t: "cookies", list: await pettaitoCookies() });
-      const url = pending.has(role) ? pending.get(role) : undefined;
+      const p = pending.get(role);
       pending.delete(role);
-      if (url !== undefined) send({ t: "open", url });
+      if (p) send({ t: "open", url: p.url, files: p.files });
       return;
     }
     if (!role) return;
     if (m.t === "open-main") handlers.openMain?.(m.url);
     else if (m.t === "open-viewer") handlers.openViewer?.(m.url);
     else if (m.t === "open-app") handlers.openAppWindow?.(m.key, m.url);
-    else if (m.t === "web-tool") handlers.openWebTool?.(m.key, m.url);
+    else if (m.t === "web-tool") handlers.openWebTool?.(m.key, m.url, m.files);
     else if (m.t === "download") relayDownload(role, m);
   });
   sock.on("error", () => {});
