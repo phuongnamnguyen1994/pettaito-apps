@@ -66,7 +66,8 @@ function sessionFor(key) {
         if (state !== "completed") return;
         const file = item.getSavePath();
         const name = path.basename(file || item.getFilename());
-        if (!/\.(png|jpe?g|webp|tiff?)$/i.test(name)) return;
+        // Dreamina còn tạo video: mp4 cũng đưa về canvas AI ClickOn
+        if (!(key === "dreamina" ? /\.(png|jpe?g|webp|mp4)$/i : /\.(png|jpe?g|webp|tiff?)$/i).test(name)) return;
         if (relay) relay({ tool: key, name, file });
         fs.readFile(file, (err, buf) => {
           if (err || !buf || buf.length > 300 * 1024 * 1024) return;
@@ -117,9 +118,33 @@ function mimeOf(p) {
 // chạy trong trang web công cụ: đặt ảnh vào ô chọn file của trang (như người dùng tự chọn file).
 // Trang chỉ tạo ô chọn file khi bấm nút "Tải ảnh lên" (vd Canva Background Remover): app tự bấm nút đó,
 // đồng thời chặn hộp thoại chọn file của máy và đưa thẳng ảnh vào ô vừa được mở.
-const INJECT = `(async (F) => {
+const INJECT = `(async (F, TEXT) => {
   const files = F.map((f) => new File([Uint8Array.from(atob(f.b64), (c) => c.charCodeAt(0))], f.name, { type: f.type }));
   const pack = (list) => { const d = new DataTransfer(); list.forEach((x) => d.items.add(x)); return d; };
+  // gõ sẵn prompt vào ô nhập lớn nhất đang hiện của trang (textarea hoặc ô soạn kiểu contenteditable)
+  const typeText = async () => {
+    if (!TEXT) return false;
+    for (let i = 0; i < 30; i++) {
+      const box = [...document.querySelectorAll('textarea, [contenteditable=true], [contenteditable=""], [role=textbox]')]
+        .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 120 && r.height > 16 && !el.disabled && !el.readOnly && getComputedStyle(el).visibility !== 'hidden'; })
+        .sort((a, b) => { const x = a.getBoundingClientRect(), y = b.getBoundingClientRect(); return y.width * y.height - x.width * x.height; })[0];
+      if (box) {
+        box.focus();
+        if (box.tagName === 'TEXTAREA') {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(box, TEXT);
+          box.dispatchEvent(new Event('input', { bubbles: true }));
+          box.dispatchEvent(new Event('change', { bubbles: true }));
+        } else {
+          const sel = getSelection(); sel.selectAllChildren(box);
+          if (!document.execCommand('insertText', false, TEXT)) box.textContent = TEXT, box.dispatchEvent(new InputEvent('input', { bubbles: true, data: TEXT, inputType: 'insertText' }));
+        }
+        return true;
+      }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    return false;
+  };
+  if (!files.length) return (await typeText()) ? 'text' : 'none';
   const okInp = (x) => x && x.type === 'file' && !x.disabled && (!x.accept || /image|png|jpe?g|\\*/i.test(x.accept));
   const fill = (inp) => {
     inp.files = pack(inp.multiple ? files : files.slice(0, 1)).files;
@@ -155,16 +180,18 @@ const INJECT = `(async (F) => {
       await new Promise((r) => setTimeout(r, 500));
     }
   } finally { setTimeout(unhook, 1500); }
-  if (got) return 'input';
+  if (got) { await new Promise((r) => setTimeout(r, 600)); await typeText(); return 'input'; }
+  await typeText();
   const dt = pack(files), el = document.elementFromPoint(innerWidth / 2, innerHeight / 2) || document.body;
   for (const t of ['dragenter', 'dragover', 'drop']) el.dispatchEvent(new DragEvent(t, { bubbles: true, cancelable: true, dataTransfer: dt }));
   return 'drop';
 })`;
 
 /** đặt ảnh vào trang khi trang tải xong; trang đăng nhập thì chờ tới trang sau (tối đa 5 phút) */
-function deliver(v, key, paths) {
+function deliver(v, key, paths, text) {
   paths = (paths || []).filter(tempOk);
-  if (!paths.length || !v || v.isDestroyed()) return;
+  text = typeof text === "string" ? text.slice(0, 20000) : "";
+  if ((!paths.length && !text) || !v || v.isDestroyed()) return;
   let data;
   try {
     data = paths.map((p) => ({ name: path.basename(p), type: mimeOf(p), b64: fs.readFileSync(p).toString("base64") }));
@@ -182,8 +209,8 @@ function deliver(v, key, paths) {
     if (isLogin(wc.getURL())) return; // đăng nhập xong mới gửi
     busy = true;
     try {
-      const r = await wc.executeJavaScript(`${INJECT}(${JSON.stringify(data)})`, true);
-      if (r === "input" || r === "drop") stop();
+      const r = await wc.executeJavaScript(`${INJECT}(${JSON.stringify(data)}, ${JSON.stringify(text)})`, true);
+      if (r === "input" || r === "drop" || r === "text") stop();
     } catch {}
     busy = false;
   };
@@ -193,7 +220,7 @@ function deliver(v, key, paths) {
 }
 
 /** Mở (hoặc đưa lên trước) cửa sổ web công cụ. url (tuỳ chọn) phải thuộc đúng web đó. files: ảnh cần gửi vào trang. */
-function open(key, url, files) {
+function open(key, url, files, text) {
   const tool = TOOLS[key];
   if (!tool) return false;
   const target = url && hostOk(tool, url) ? url : tool.home;
@@ -203,7 +230,7 @@ function open(key, url, files) {
     if (url && hostOk(tool, url)) had.loadURL(target);
     had.show();
     had.focus();
-    deliver(had, key, files);
+    deliver(had, key, files, text);
     return true;
   }
   sessionFor(key);
@@ -261,7 +288,7 @@ function open(key, url, files) {
     };
     wc.on("did-start-navigation", check);
   });
-  deliver(v, key, files);
+  deliver(v, key, files, text);
   return true;
 }
 
