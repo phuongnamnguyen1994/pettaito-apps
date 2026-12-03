@@ -103,7 +103,7 @@ if (process.platform === "darwin") {
       const subFiles = asarOf(path.join(sub, "Contents/Resources/app.asar"));
       for (const f of MUST) must(subFiles.includes(f), `${R.name}: có ${f}`);
       const exe = path.join(sub, "Contents/MacOS", v.name);
-      execSync(`codesign --verify --strict "${sub}"`, { stdio: "inherit" });
+      execSync(`codesign --verify "${sub}"`, { stdio: "inherit" }); // không --strict: Frameworks là symlink dùng chung
       let out = "";
       try {
         out = execSync(`"${exe}"`, { env: { ...process.env, PT_SELFTEST: "1" }, timeout: 120_000, stdio: ["ignore", "pipe", "pipe"] }).toString();
@@ -113,7 +113,7 @@ if (process.platform === "darwin") {
       console.log(out.split("\n").filter((l) => /PT_SELFTEST|FATAL|Error/i.test(l)).join("\n"));
       must(out.includes(`PT_SELFTEST ${role} OK ${R.name}`), `${R.name}: mở thử chạy được`);
     }
-    if (v.subs && v.subs.length) execSync(`codesign --verify --deep --strict "${app}"`, { stdio: "inherit" });
+    if (v.subs && v.subs.length) execSync(`codesign --verify --deep "${app}"`, { stdio: "inherit" });
   }
   for (const a of ["arm64"]) must(fs.existsSync(path.join(out, `${v.name}-mac-${a}.dmg`)), `có file ${v.name}-mac-${a}.dmg`);
 } else if (process.platform === "win32") {
