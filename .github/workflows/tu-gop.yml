@@ -1,0 +1,59 @@
+# Tự gộp PR của Claude vào main khi "Build apps" đạt, để anh Nam khỏi phải bấm Merge mỗi lần.
+# Anh Nam tự thêm file này (03/12/2026). Muốn dừng: Settings → Secrets and variables → Actions → Variables,
+# tạo biến TU_GOP = false. Muốn giữ riêng 1 PR lại: gắn nhãn "giu-lai" cho PR đó.
+#
+# Chỉ gộp khi đủ cả:
+# - PR từ nhánh "claude/…" trong chính kho này, vào main, không phải bản nháp, không có nhãn giu-lai.
+# - Lần "Build apps" cho ĐÚNG bản mới nhất của PR đã chạy xong và đạt.
+# Gộp bằng token của Actions thì GitHub không tự chạy bước sau khi vào main, nên cuối cùng gọi build.yml (đăng bản app mới).
+name: Tự gộp PR của Claude
+
+on:
+  workflow_run:
+    workflows: ["Build apps"]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: tu-gop-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  gop:
+    if: >-
+      vars.TU_GOP != 'false' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'claude/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: Tìm PR và gộp
+        id: gop
+        run: |
+          set -euo pipefail
+          pr=$(gh api "repos/$REPO/pulls?state=open&head=${REPO%%/*}:$BRANCH" --jq '.[0]')
+          if [ -z "$pr" ] || [ "$pr" = "null" ]; then echo "Không có PR đang mở cho $BRANCH"; exit 0; fi
+          num=$(jq -r .number <<<"$pr")
+          if [ "$(jq -r .base.ref <<<"$pr")" != "main" ]; then echo "PR #$num không vào main"; exit 0; fi
+          if [ "$(jq -r .draft <<<"$pr")" = "true" ]; then echo "PR #$num đang nháp"; exit 0; fi
+          if [ "$(jq -r '[.labels[].name] | index("giu-lai") != null' <<<"$pr")" = "true" ]; then echo "PR #$num có nhãn giu-lai"; exit 0; fi
+          if [ "$(jq -r .head.sha <<<"$pr")" != "$SHA" ]; then echo "PR #$num có bản mới hơn, chờ lần kiểm tra sau"; exit 0; fi
+          gh api -X PUT "repos/$REPO/pulls/$num/merge" -f merge_method=squash -f sha="$SHA"
+          gh api -X DELETE "repos/$REPO/git/refs/heads/$BRANCH" || true
+          echo "merged=true" >> "$GITHUB_OUTPUT"
+          echo "Đã gộp PR #$num"
+
+      - name: Chạy build.yml (đăng bản app mới)
+        if: steps.gop.outputs.merged == 'true'
+        run: gh workflow run build.yml --repo "$REPO" --ref main
