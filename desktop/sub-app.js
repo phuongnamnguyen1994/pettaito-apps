@@ -221,15 +221,16 @@ function setupIpc() {
     return webTools.open(key, url ? String(url) : undefined);
   });
   // AI ClickOn gửi ảnh sang Topaz Web / Canva: ghi file tạm, Topaz là app con khác -> nhờ app chính chuyển
-  ipcMain.handle("pt:web-tool-send", (_e, key, files) => {
+  ipcMain.handle("pt:web-tool-send", (_e, key, files, url) => {
     key = String(key || "");
     if (!webTools.TOOLS[key]) return false;
     const paths = webTools.writeTemp(files);
+    url = url ? String(url) : undefined;
     if (ROLES[key] && key !== role) {
-      hub?.({ t: "web-tool", key, files: paths });
+      hub?.({ t: "web-tool", key, url, files: paths });
       return !!hub;
     }
-    return webTools.open(key, undefined, paths);
+    return webTools.open(key, url, paths);
   });
   // các việc chỉ app chính có (khung Claude, ghép dính, thu nhỏ…): trả lời rỗng cho trang khỏi treo
   // lưu ô cắt vào thư mục con (AI ClickOn) — giống app chính

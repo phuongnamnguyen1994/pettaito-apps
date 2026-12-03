@@ -584,10 +584,11 @@ ipcMain.handle("pt:open-app-window", (_e, key, url) => openAppWindow(String(key 
 // web công cụ bên ngoài (Dreamina, Canva…) ở cửa sổ riêng, nhớ đăng nhập
 ipcMain.handle("pt:open-web-tool", (_e, key, url) => openWebTool(String(key || ""), url ? String(url) : undefined));
 // AI ClickOn gửi ảnh sang Topaz Web / Canva: mở web đó và đặt sẵn ảnh vào trang
-ipcMain.handle("pt:web-tool-send", (_e, key, files) => {
+ipcMain.handle("pt:web-tool-send", (_e, key, files, url) => {
   key = String(key || "");
   if (!webTools.TOOLS[key]) return false;
-  return openWebTool(key, undefined, webTools.writeTemp(files));
+  // url: trang cần mở (vd Canva Background Remover); web-tools tự kiểm tra đúng tên miền
+  return openWebTool(key, url ? String(url) : undefined, webTools.writeTemp(files));
 });
 /** Topaz Web trên Mac = app con có icon Dock riêng; còn lại mở cửa sổ trong app chính */
 function openWebTool(key, url, files) {

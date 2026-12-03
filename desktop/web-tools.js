@@ -114,20 +114,48 @@ const tempOk = (p) => typeof p === "string" && path.resolve(p).startsWith(SEND_D
 function mimeOf(p) {
   return /\.png$/i.test(p) ? "image/png" : /\.webp$/i.test(p) ? "image/webp" : /\.tiff?$/i.test(p) ? "image/tiff" : "image/jpeg";
 }
-// chạy trong trang web công cụ: chờ ô chọn file xuất hiện rồi đặt ảnh vào
+// chạy trong trang web công cụ: đặt ảnh vào ô chọn file của trang (như người dùng tự chọn file).
+// Trang chỉ tạo ô chọn file khi bấm nút "Tải ảnh lên" (vd Canva Background Remover): app tự bấm nút đó,
+// đồng thời chặn hộp thoại chọn file của máy và đưa thẳng ảnh vào ô vừa được mở.
 const INJECT = `(async (F) => {
   const files = F.map((f) => new File([Uint8Array.from(atob(f.b64), (c) => c.charCodeAt(0))], f.name, { type: f.type }));
   const pack = (list) => { const d = new DataTransfer(); list.forEach((x) => d.items.add(x)); return d; };
-  for (let i = 0; i < 40; i++) {
-    const inp = [...document.querySelectorAll('input[type=file]')].find((x) => !x.disabled && (!x.accept || /image|png|jpe?g|\\*/i.test(x.accept)));
-    if (inp) {
-      inp.files = pack(inp.multiple ? files : files.slice(0, 1)).files;
-      inp.dispatchEvent(new Event('input', { bubbles: true }));
-      inp.dispatchEvent(new Event('change', { bubbles: true }));
-      return 'input';
+  const okInp = (x) => x && x.type === 'file' && !x.disabled && (!x.accept || /image|png|jpe?g|\\*/i.test(x.accept));
+  const fill = (inp) => {
+    inp.files = pack(inp.multiple ? files : files.slice(0, 1)).files;
+    inp.dispatchEvent(new Event('input', { bubbles: true }));
+    inp.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  let got = null;
+  const P = HTMLInputElement.prototype, oClick = P.click, oPick = P.showPicker;
+  const hook = function () { if (!got && okInp(this)) { got = this; fill(this); return; } return oClick.apply(this, arguments); };
+  P.click = hook;
+  if (oPick) P.showPicker = function () { if (!got && okInp(this)) { got = this; fill(this); return; } return oPick.apply(this, arguments); };
+  // trang dùng hộp chọn file kiểu mới (showOpenFilePicker): trả luôn ảnh của mình
+  const oFsp = window.showOpenFilePicker;
+  if (oFsp) window.showOpenFilePicker = async function (opt) { if (got) return oFsp.apply(this, arguments); got = true; return files.slice(0, opt && opt.multiple ? files.length : 1).map((f) => ({ kind: 'file', name: f.name, getFile: async () => f, queryPermission: async () => 'granted', requestPermission: async () => 'granted', isSameEntry: async () => false })); };
+  const unhook = () => { P.click = oClick; if (oPick) P.showPicker = oPick; if (oFsp) window.showOpenFilePicker = oFsp; };
+  const seen = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'; };
+  const RX = /^(upload|tải (ảnh |hình ảnh |tệp )?lên|chọn (ảnh|tệp|file)|upload (your |an )?(image|photo|file)s?|tải lên (ảnh|hình ảnh) của bạn)/i;
+  let tries = 0;
+  try {
+    for (let i = 0; i < 60 && !got; i++) {
+      // ô chọn file đang hiện / nằm sẵn trong trang (trừ trang có nút tải lên riêng: thử nút trước)
+      const btn = [...document.querySelectorAll('button, [role=button], a, label')].find((el) => seen(el) && RX.test((el.innerText || el.getAttribute('aria-label') || '').trim()));
+      if (btn && tries < 3 && i % 4 === 0) {
+        tries++;
+        const lb = btn.tagName === 'LABEL' && (btn.control || btn.querySelector('input[type=file]'));
+        if (okInp(lb)) { got = lb; fill(lb); break; }
+        btn.click();
+        await new Promise((r) => setTimeout(r, 700));
+        if (got) break;
+      }
+      const inp = [...document.querySelectorAll('input[type=file]')].find(okInp);
+      if (inp && (!btn || tries >= 1)) { got = inp; fill(inp); break; }
+      await new Promise((r) => setTimeout(r, 500));
     }
-    await new Promise((r) => setTimeout(r, 500));
-  }
+  } finally { setTimeout(unhook, 1500); }
+  if (got) return 'input';
   const dt = pack(files), el = document.elementFromPoint(innerWidth / 2, innerHeight / 2) || document.body;
   for (const t of ['dragenter', 'dragover', 'drop']) el.dispatchEvent(new DragEvent(t, { bubbles: true, cancelable: true, dataTransfer: dt }));
   return 'drop';
