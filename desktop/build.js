@@ -5,7 +5,8 @@ const { execSync } = require("child_process");
 
 const VARIANTS = {
   pettaito: { name: "PetTaiTo", slug: "hub", url: "https://pettaito.com/team/chat?ws=pettaito", color: "#facc15" },
-  clickon: { name: "ClickOn", slug: "clickon", url: "https://pettaito.com/team/chat?ws=clickon", color: "#ff5300" },
+  // subs: app con có icon Dock riêng trên Mac (xem sub-roles.js)
+  clickon: { name: "ClickOn", slug: "clickon", url: "https://pettaito.com/team/chat?ws=clickon", color: "#ff5300", subs: ["aiclickon", "topaz"] },
 };
 const key = process.argv[2];
 const v = VARIANTS[key];
@@ -20,7 +21,7 @@ fs.copyFileSync(path.join(__dirname, "..", "assets", "badge.png"), path.join(dst
 fs.writeFileSync(path.join(__dirname, "variant.json"), JSON.stringify(v, null, 2));
 
 // file .js đóng vào app: mọi file .js cạnh main.js trừ file dùng lúc build (thêm file mới là tự có, không quên được nữa)
-const CODE = fs.readdirSync(__dirname).filter((f) => f.endsWith(".js") && !["build.js", "sign-mac.js"].includes(f));
+const CODE = fs.readdirSync(__dirname).filter((f) => f.endsWith(".js") && !["build.js", "sign-mac.js", "mac-sub-apps.js"].includes(f));
 // file nào require("./x") thì x phải nằm trong danh sách trên
 for (const f of CODE) {
   for (const m of fs.readFileSync(path.join(__dirname, f), "utf8").matchAll(/require\(["']\.\/([^"']+)["']\)/g)) {
@@ -89,6 +90,30 @@ if (process.platform === "darwin") {
     for (const f of MUST) must(files.includes(f), `${dir}: có ${f}`);
     const plist = fs.readFileSync(path.join(app, "Contents/Info.plist"), "utf8");
     must(plist.includes(`pettaito-${v.slug}`), `${dir}: đăng ký link đăng nhập pettaito-${v.slug}://`);
+    // app con có icon Dock riêng: có đủ file, đúng vai trò, và mở chạy thật được
+    const { ROLES } = require("./sub-roles");
+    for (const role of v.subs || []) {
+      const R = ROLES[role];
+      const sub = path.join(app, "Contents/Helpers", `${R.name}.app`);
+      must(fs.existsSync(sub), `${dir}: có app con ${R.name}.app`);
+      must(fs.realpathSync(path.join(sub, "Contents/Frameworks")) === fs.realpathSync(path.join(app, "Contents/Frameworks")), `${R.name}: dùng chung bộ chạy của app chính`);
+      const subPlist = fs.readFileSync(path.join(sub, "Contents/Info.plist"), "utf8");
+      must(subPlist.includes(`com.pettaito.${v.slug}.${R.bundleId}`) && !subPlist.includes(`pettaito-${v.slug}</string>`), `${R.name}: mã app riêng, không giành link đăng nhập`);
+      must(fs.existsSync(path.join(sub, "Contents/Resources/sub.icns")), `${R.name}: có icon riêng`);
+      const subFiles = asarOf(path.join(sub, "Contents/Resources/app.asar"));
+      for (const f of MUST) must(subFiles.includes(f), `${R.name}: có ${f}`);
+      const exe = path.join(sub, "Contents/MacOS", v.name);
+      execSync(`codesign --verify --strict "${sub}"`, { stdio: "inherit" });
+      let out = "";
+      try {
+        out = execSync(`"${exe}"`, { env: { ...process.env, PT_SELFTEST: "1" }, timeout: 120_000, stdio: ["ignore", "pipe", "pipe"] }).toString();
+      } catch (e) {
+        out = String(e.stdout || "") + String(e.stderr || "") + String(e.message || "");
+      }
+      console.log(out.split("\n").filter((l) => /PT_SELFTEST|FATAL|Error/i.test(l)).join("\n"));
+      must(out.includes(`PT_SELFTEST ${role} OK ${R.name}`), `${R.name}: mở thử chạy được`);
+    }
+    if (v.subs && v.subs.length) execSync(`codesign --verify --deep --strict "${app}"`, { stdio: "inherit" });
   }
   for (const a of ["arm64"]) must(fs.existsSync(path.join(out, `${v.name}-mac-${a}.dmg`)), `có file ${v.name}-mac-${a}.dmg`);
 } else if (process.platform === "win32") {

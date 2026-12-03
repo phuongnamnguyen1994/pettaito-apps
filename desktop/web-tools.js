@@ -30,10 +30,14 @@ const hostOk = (tool, url) => {
 const wins = new Map(); // tên -> cửa sổ
 let iconPath = null;
 let onDownloadSetup = null;
+let relay = null; // app con (Topaz Web): chuyển ảnh tải xong về app chính
+// Windows: cửa sổ này thành nút riêng dưới thanh taskbar (Mac thì Topaz Web là app con riêng, xem sub-roles.js)
+const WIN_APP = { topaz: { appId: "com.pettaito.clickon.topaz", icon: "sub-topaz.png" } };
 
-function setup({ icon, setupDownloads }) {
+function setup({ icon, setupDownloads, relay: r }) {
   iconPath = icon;
   onDownloadSetup = setupDownloads;
+  relay = r || null;
 }
 
 function sessionFor(key) {
@@ -50,6 +54,7 @@ function sessionFor(key) {
         const file = item.getSavePath();
         const name = path.basename(file || item.getFilename());
         if (!/\.(png|jpe?g|webp|tiff?)$/i.test(name)) return;
+        if (relay) relay({ tool: key, name, file });
         fs.readFile(file, (err, buf) => {
           if (err || !buf || buf.length > 300 * 1024 * 1024) return;
           const toolWins = new Set([...wins.values()].filter((w) => !w.isDestroyed()).map((w) => w.webContents.id));
@@ -102,6 +107,12 @@ function open(key, url) {
   });
   wins.set(key, v);
   v.on("closed", () => wins.delete(key));
+  const wa = WIN_APP[key];
+  if (process.platform === "win32" && wa) {
+    const ic = path.join(__dirname, "assets", wa.icon);
+    if (fs.existsSync(ic)) v.setIcon(ic);
+    v.setAppDetails({ appId: wa.appId });
+  }
   v.loadURL(target);
   // cửa sổ bật lên: đăng nhập / chọn tài khoản thì mở trong app (cùng ngăn), còn lại mở trình duyệt thật
   v.webContents.setWindowOpenHandler(({ url: u }) => {

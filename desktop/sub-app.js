@@ -1,0 +1,265 @@
+// Phía app con (AI ClickOn / Topaz Web) có icon riêng dưới Dock — xem sub-roles.js.
+// App con chỉ mở 1 việc: AI ClickOn = trang /aiclickon/ (+ cửa sổ Canva, Dreamina mở từ đó); Topaz Web = web Topaz.
+// Đăng nhập pettaito.com lấy từ app chính (cookie), không phải đăng nhập lại. Đóng hết cửa sổ = thoát app con.
+const { app, BrowserWindow, Menu, shell, session, ipcMain, Notification, screen, nativeImage } = require("electron");
+const path = require("path");
+const fs = require("fs");
+const net = require("net");
+const { spawn } = require("child_process");
+const variant = require("./variant.json"); // { name: tên app con, role, hubName, hubSlug }
+const { ROLES, socketPath, hubBundlePath, lineStream } = require("./sub-roles");
+
+const SITE = "https://pettaito.com";
+const role = variant.role;
+const R = ROLES[role];
+const SELFTEST = process.env.PT_SELFTEST === "1";
+let hub = null; // send() tới app chính
+let mainWin = null;
+let webTools = null;
+let downloads = null;
+
+const icon = (f) => nativeImage.createFromPath(path.join(__dirname, "assets", f));
+const lastUrlFile = () => path.join(app.getPath("userData"), "last-url.txt");
+
+// Lần đầu chạy: chép dữ liệu cũ của AI ClickOn (lịch sử, cài đặt) / đăng nhập Topaz từ app chính sang
+function migrateOnce() {
+  const dst = app.getPath("userData");
+  const mark = path.join(dst, ".copied-from-hub");
+  if (fs.existsSync(mark)) return;
+  const src = path.join(app.getPath("appData"), variant.hubName, "Partitions");
+  const parts = role === "aiclickon" ? { pettaito: ["Local Storage", "IndexedDB"], "web-canva": ["Local Storage", "Cookies"], "web-dreamina": ["Local Storage", "Cookies"] } : { [`web-${R.tool}`]: ["Local Storage", "Cookies"] };
+  for (const [part, items] of Object.entries(parts)) {
+    for (const it of items) {
+      const from = path.join(src, part, it);
+      const to = path.join(dst, "Partitions", part, it);
+      try {
+        if (fs.existsSync(from) && !fs.existsSync(to)) fs.cpSync(from, to, { recursive: true, errorOnExist: false });
+      } catch (e) {
+        console.error("migrate", from, e);
+      }
+    }
+  }
+  try {
+    fs.mkdirSync(dst, { recursive: true });
+    fs.writeFileSync(mark, new Date().toISOString());
+  } catch {}
+}
+
+// ---------------------------------------------------------------- nối với app chính
+function connectHub() {
+  return new Promise((resolve) => {
+    const file = socketPath(app, variant.hubName);
+    let tries = 0;
+    let started = false;
+    let cookiesIn = null;
+    const ready = new Promise((r) => (cookiesIn = r));
+    const attempt = () => {
+      const sock = net.connect(file);
+      let linked = false;
+      sock.once("connect", () => {
+        linked = true;
+        let chain = Promise.resolve(); // xử lý lần lượt: nạp xong cookie rồi mới mở trang
+        hub = lineStream(sock, (m) => (chain = chain.then(() => onHubMsg(m, cookiesIn)).catch(() => {})));
+        hub({ t: "hi", role });
+        // chờ cookie đăng nhập tối đa 4 giây rồi mở trang
+        Promise.race([ready, new Promise((r) => setTimeout(r, 4000))]).then(() => resolve(true));
+      });
+      sock.on("error", () => {});
+      sock.on("close", () => {
+        if (linked) return app.quit(); // app chính thoát -> app con thoát theo
+        // app chính chưa chạy (bấm icon app con ghim trên Dock) -> mở app chính chạy nền rồi thử lại
+        if (!started) {
+          started = true;
+          spawn("/usr/bin/open", ["-g", hubBundlePath(app), "--args", "--pt-hidden"], { detached: true, stdio: "ignore" }).unref();
+        }
+        if (++tries > 40) return resolve(false); // ~20 giây
+        setTimeout(attempt, 500);
+      });
+    };
+    attempt();
+  });
+}
+
+async function onHubMsg(m, cookiesIn) {
+  const ses = session.fromPartition("persist:pettaito");
+  if (m.t === "cookies") {
+    for (const c of m.list || []) await ses.cookies.set(c).catch(() => {});
+    cookiesIn();
+  } else if (m.t === "cookie" && m.cookie) {
+    if (m.removed) await ses.cookies.remove(m.cookie.url, m.cookie.name).catch(() => {});
+    else await ses.cookies.set(m.cookie).catch(() => {});
+  } else if (m.t === "open") openHere(m.url);
+  else if (m.t === "download") localDownload(m);
+  else if (m.t === "quit") app.quit();
+}
+
+/** ảnh tải xong ở app con khác (Topaz) -> gửi vào trang AI ClickOn đang mở */
+function localDownload(d) {
+  if (!d || typeof d.file !== "string") return;
+  fs.readFile(d.file, (err, bytes) => {
+    if (err || !bytes || bytes.length > 300 * 1024 * 1024) return;
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (w.isDestroyed()) continue;
+      try {
+        if (w.webContents.getURL().startsWith(SITE)) w.webContents.send("pt:webtool-download", { tool: d.tool, name: d.name, bytes });
+      } catch {}
+    }
+  });
+}
+
+// ---------------------------------------------------------------- cửa sổ
+function openHere(url) {
+  if (app.isReady()) app.focus({ steal: true }); // bấm từ app chính -> đưa app con lên trước
+  if (role === "aiclickon") return openAiClickOn(url);
+  webTools.open(R.tool, url || undefined);
+}
+
+function openAiClickOn(url) {
+  const prefix = `${SITE}/aiclickon/`;
+  url = String(url || "");
+  if (url.startsWith("/")) url = SITE + url;
+  if (!url.startsWith(prefix)) {
+    try {
+      url = fs.readFileSync(lastUrlFile(), "utf8").trim();
+    } catch {}
+    if (!url.startsWith(prefix)) url = `${prefix}canvas.html`;
+  } else {
+    try {
+      fs.writeFileSync(lastUrlFile(), url);
+    } catch {}
+  }
+  if (mainWin && !mainWin.isDestroyed()) {
+    if (mainWin.isMinimized()) mainWin.restore();
+    mainWin.show();
+    mainWin.focus();
+    return;
+  }
+  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  const w = Math.min(1600, area.width - 40);
+  const h = Math.min(1000, area.height - 40);
+  const v = new BrowserWindow({
+    width: w,
+    height: h,
+    x: area.x + Math.round((area.width - w) / 2),
+    y: area.y + Math.round((area.height - h) / 2),
+    minWidth: 480,
+    minHeight: 360,
+    title: R.name,
+    backgroundColor: "#0b0b0d",
+    icon: icon(`${R.icon}.png`),
+    autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname, "preload.js"), partition: "persist:pettaito", spellcheck: false },
+  });
+  mainWin = v;
+  v.on("closed", () => (mainWin = null));
+  v.loadURL(url);
+  v.webContents.setWindowOpenHandler(({ url: u }) => {
+    if (u.startsWith(prefix) || u.startsWith(`${SITE}/api/files/`)) return { action: "allow" };
+    if (u.startsWith(`${SITE}/xem?`)) hub?.({ t: "open-viewer", url: u });
+    else if (u.startsWith(SITE)) hub?.({ t: "open-main", url: u });
+    else shell.openExternal(u);
+    return { action: "deny" };
+  });
+  v.webContents.on("will-navigate", (e, u) => {
+    if (u.startsWith(prefix)) return;
+    e.preventDefault();
+    if (u.startsWith(SITE)) hub?.({ t: "open-main", url: u });
+    else shell.openExternal(u);
+  });
+}
+
+function setupSession() {
+  const ses = session.fromPartition("persist:pettaito");
+  ses.setPermissionRequestHandler((wc, permission, cb, details) => cb((details.requestingUrl || "").startsWith(SITE)));
+  ses.setPermissionCheckHandler((wc, permission, origin) => (origin || "").startsWith(SITE));
+  downloads.setup(ses);
+}
+
+// ---------------------------------------------------------------- cầu nối trang (preload.js) — phần app con làm được
+function setupIpc() {
+  ipcMain.on("pt:scheme", (e) => (e.returnValue = `pettaito-${variant.hubSlug}`));
+  ipcMain.on("pt:drag-ready", (e) => (e.returnValue = false));
+  ipcMain.on("pt:open-external", (_e, url) => {
+    if (/^https:\/\//i.test(String(url))) shell.openExternal(url);
+  });
+  ipcMain.on("pt:notify", (_e, n) => {
+    if (!Notification.isSupported() || !n) return;
+    new Notification({ title: String(n.title || R.name), body: String(n.body || "") }).show();
+  });
+  ipcMain.handle("pt:focused", (e) => {
+    const w = BrowserWindow.fromWebContents(e.sender);
+    return !!w && w.isVisible() && w.isFocused();
+  });
+  ipcMain.on("pt:open-main", (_e, url) => hub?.({ t: "open-main", url }));
+  ipcMain.on("pt:open-viewer", (_e, url) => hub?.({ t: "open-viewer", url }));
+  ipcMain.handle("pt:open-app-window", (_e, key, url) => {
+    if (key === role) {
+      openHere(url);
+      return true;
+    }
+    hub?.({ t: "open-app", key, url });
+    return !!hub;
+  });
+  ipcMain.handle("pt:open-web-tool", (_e, key, url) => {
+    key = String(key || "");
+    // Topaz là app con riêng -> nhờ app chính mở; Canva / Dreamina mở ngay trong app con này
+    if (ROLES[key] && key !== role) {
+      hub?.({ t: "web-tool", key, url: url ? String(url) : undefined });
+      return !!hub;
+    }
+    return webTools.open(key, url ? String(url) : undefined);
+  });
+  // các việc chỉ app chính có (khung Claude, ghép dính, thu nhỏ…): trả lời rỗng cho trang khỏi treo
+  for (const ch of ["pt:dock-toggle", "pt:dock-current", "pt:claude-toggle", "pt:claude-open", "pt:focus-get"]) ipcMain.handle(ch, () => null);
+}
+
+// ---------------------------------------------------------------- chạy
+function run() {
+  app.setName(R.name);
+  if (!SELFTEST) {
+    if (!app.requestSingleInstanceLock()) {
+      app.quit();
+      return;
+    }
+    app.on("second-instance", () => openHere(null));
+    migrateOnce();
+  }
+  downloads = require("./downloads");
+  webTools = require("./web-tools");
+  setupIpc();
+
+  app.whenReady().then(async () => {
+    // Tự kiểm tra lúc đóng gói: mở được cửa sổ + nạp trang là đạt
+    if (SELFTEST) {
+      const t = new BrowserWindow({ show: false, webPreferences: { preload: path.join(__dirname, "preload.js") } });
+      t.webContents.once("did-finish-load", async () => {
+        const ok = await t.webContents.executeJavaScript("typeof window.ptNative === 'object' && document.title").catch(() => false);
+        console.log(`PT_SELFTEST ${role} ${ok === "ok" ? "OK" : "FAIL"} ${app.getName()}`);
+        app.exit(ok === "ok" ? 0 : 1);
+      });
+      t.loadURL("data:text/html,<title>ok</title>");
+      return;
+    }
+    Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: "appMenu" }, { role: "editMenu" }, { role: "viewMenu" }, { role: "windowMenu" }]));
+    setupSession();
+    webTools.setup({
+      icon: icon(`${R.icon}.png`),
+      setupDownloads: (ses) => downloads.setup(ses),
+      // ảnh tải xong ở Topaz (app con riêng) -> chuyển về app chính để tới trang AI ClickOn
+      relay: role === "aiclickon" ? null : (d) => hub?.({ t: "download", ...d }),
+    });
+    const ok = await connectHub();
+    if (!ok) console.error("không nối được app chính");
+    // chưa có lệnh mở nào từ app chính (vd bấm icon ghim trên Dock) -> mở trang mặc định
+    setTimeout(() => {
+      if (!BrowserWindow.getAllWindows().some((w) => !w.isDestroyed())) openHere(null);
+    }, 300);
+    app.on("activate", () => {
+      if (!BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isVisible())) openHere(null);
+    });
+  });
+  // đóng cửa sổ cuối cùng = thoát app con (icon Dock tự biến mất nếu không ghim)
+  app.on("window-all-closed", () => app.quit());
+}
+
+module.exports = { run };
