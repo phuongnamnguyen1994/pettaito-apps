@@ -4,13 +4,19 @@
 const { app, BrowserWindow, Menu, Tray, nativeImage, shell, session, desktopCapturer, ipcMain, Notification, globalShortcut, screen } = require("electron");
 const path = require("path");
 const fs = require("fs");
-const variant = require("./variant.json"); // { name, slug, url, color }
+const variant = require("./variant.json"); // { name, slug, url, color } — app con thì có thêm { role }
+// App con có icon Dock riêng (AI ClickOn, Topaz Web — chỉ Mac): chạy phần riêng trong sub-app.js, bỏ qua phần dưới
+if (variant.role) {
+  require("./sub-app").run();
+  return;
+}
 const updater = require("./updater");
 const dock = require("./dock");
 const claudePanel = require("./claude-panel");
 const focus = require("./focus");
 const downloads = require("./downloads");
 const webTools = require("./web-tools");
+const subHub = require("./sub-hub");
 const saveFolder = require("./save-folder");
 
 const SITE = "https://pettaito.com";
@@ -67,8 +73,13 @@ function show() {
   win.focus();
 }
 
+// app con (AI ClickOn…) mở app chính chạy nền để lấy đăng nhập: không bật cửa sổ chat lên
+let startHidden = process.argv.includes("--pt-hidden");
 function createWindow() {
+  const hidden = startHidden;
+  startHidden = false;
   win = new BrowserWindow({
+    show: !hidden,
     width: 1280,
     height: 820,
     minWidth: 380,
@@ -313,7 +324,7 @@ function openArtifact(url) {
 // ---------------------------------------------------------------- Cửa sổ app riêng (AI ClickOn…)
 // App lớn trong pettaito.com (đường dẫn nằm trong APP_WINDOWS) mở ở cửa sổ rời, tách khỏi cửa sổ chat:
 // kéo sang màn hình khác, phóng to, đóng riêng. Mở lại thì chỉ đưa cửa sổ đang có lên trước.
-const APP_WINDOWS = { aiclickon: { prefix: `${SITE}/aiclickon/`, title: "AI ClickOn" } };
+const APP_WINDOWS = { aiclickon: { prefix: `${SITE}/aiclickon/`, title: "AI ClickOn", winAppId: "com.pettaito.clickon.ai" } };
 const appWins = new Map(); // khoá app -> cửa sổ
 function appKeyOf(url) {
   return Object.keys(APP_WINDOWS).find((k) => String(url || "").startsWith(APP_WINDOWS[k].prefix)) || null;
@@ -324,6 +335,8 @@ function openAppWindow(key, url) {
   url = String(url || "");
   if (url.startsWith("/")) url = SITE + url;
   if (!url.startsWith(cfg.prefix)) return false;
+  // Mac: mở bằng app con có icon Dock riêng (nếu bản này có)
+  if (subHub.open(key, url)) return true;
   const had = appWins.get(key);
   if (had && !had.isDestroyed()) {
     if (had.isMinimized()) had.restore();
@@ -353,6 +366,12 @@ function openAppWindow(key, url) {
   });
   appWins.set(key, v);
   v.on("closed", () => appWins.delete(key));
+  // Windows: nút riêng dưới thanh taskbar, không gộp chung với cửa sổ chat
+  if (process.platform === "win32" && cfg.winAppId) {
+    v.setAppDetails({ appId: cfg.winAppId });
+    const ic = path.join(__dirname, "assets", `sub-${key}.png`);
+    if (fs.existsSync(ic)) v.setIcon(ic);
+  }
   v.loadURL(url);
   v.webContents.setWindowOpenHandler(({ url: u }) => {
     if (u.startsWith(`${SITE}/xem?`)) openViewer(u);
@@ -554,7 +573,12 @@ ipcMain.on("pt:open-main", (_e, url) => openMain(url));
 ipcMain.on("pt:open-viewer", (_e, url) => openViewer(url));
 ipcMain.handle("pt:open-app-window", (_e, key, url) => openAppWindow(String(key || ""), String(url || "")));
 // web công cụ bên ngoài (Dreamina, Canva…) ở cửa sổ riêng, nhớ đăng nhập
-ipcMain.handle("pt:open-web-tool", (_e, key, url) => webTools.open(String(key || ""), url ? String(url) : undefined));
+ipcMain.handle("pt:open-web-tool", (_e, key, url) => openWebTool(String(key || ""), url ? String(url) : undefined));
+/** Topaz Web trên Mac = app con có icon Dock riêng; còn lại mở cửa sổ trong app chính */
+function openWebTool(key, url) {
+  if (key === "topaz" && subHub.open("topaz", url)) return true;
+  return webTools.open(key, url);
+}
 // lưu file vào thư mục con (AI ClickOn)
 saveFolder.setup();
 ipcMain.handle("pt:focused", () => !!win && win.isVisible() && win.isFocused());
@@ -571,6 +595,7 @@ app.whenReady().then(() => {
   );
   setupSession();
   webTools.setup({ icon: icon("icon.png"), setupDownloads: (ses) => downloads.setup(ses) });
+  subHub.start(variant.name, { openMain, openViewer, openAppWindow: (k, u) => openAppWindow(String(k || ""), String(u || "")), openWebTool: (k, u) => openWebTool(String(k || ""), u ? String(u) : undefined) });
   createWindow();
   buildTray();
   focus.init(() => {
@@ -596,6 +621,7 @@ app.whenReady().then(() => {
 app.on("will-quit", () => globalShortcut.unregisterAll());
 app.on("before-quit", (e) => {
   quitting = true;
+  subHub.quitAll();
   // có bản mới đã tải -> cài luôn khi thoát
   if (updater.hasUpdate()) {
     e.preventDefault();

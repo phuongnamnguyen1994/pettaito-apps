@@ -5,7 +5,8 @@ const { execSync } = require("child_process");
 
 const VARIANTS = {
   pettaito: { name: "PetTaiTo", slug: "hub", url: "https://pettaito.com/team/chat?ws=pettaito", color: "#facc15" },
-  clickon: { name: "ClickOn", slug: "clickon", url: "https://pettaito.com/team/chat?ws=clickon", color: "#ff5300" },
+  // subs: app con có icon Dock riêng trên Mac (xem sub-roles.js)
+  clickon: { name: "ClickOn", slug: "clickon", url: "https://pettaito.com/team/chat?ws=clickon", color: "#ff5300", subs: ["aiclickon", "topaz"] },
 };
 const key = process.argv[2];
 const v = VARIANTS[key];
@@ -20,7 +21,7 @@ fs.copyFileSync(path.join(__dirname, "..", "assets", "badge.png"), path.join(dst
 fs.writeFileSync(path.join(__dirname, "variant.json"), JSON.stringify(v, null, 2));
 
 // file .js đóng vào app: mọi file .js cạnh main.js trừ file dùng lúc build (thêm file mới là tự có, không quên được nữa)
-const CODE = fs.readdirSync(__dirname).filter((f) => f.endsWith(".js") && !["build.js", "sign-mac.js"].includes(f));
+const CODE = fs.readdirSync(__dirname).filter((f) => f.endsWith(".js") && !["build.js", "sign-mac.js", "mac-sub-apps.js"].includes(f));
 // file nào require("./x") thì x phải nằm trong danh sách trên
 for (const f of CODE) {
   for (const m of fs.readFileSync(path.join(__dirname, f), "utf8").matchAll(/require\(["']\.\/([^"']+)["']\)/g)) {
@@ -89,8 +90,89 @@ if (process.platform === "darwin") {
     for (const f of MUST) must(files.includes(f), `${dir}: có ${f}`);
     const plist = fs.readFileSync(path.join(app, "Contents/Info.plist"), "utf8");
     must(plist.includes(`pettaito-${v.slug}`), `${dir}: đăng ký link đăng nhập pettaito-${v.slug}://`);
+    // app con có icon Dock riêng: có đủ file, đúng vai trò, và mở chạy thật được
+    const { ROLES } = require("./sub-roles");
+    for (const role of v.subs || []) {
+      const R = ROLES[role];
+      const sub = path.join(app, "Contents/Helpers", `${R.name}.app`);
+      must(fs.existsSync(sub), `${dir}: có app con ${R.name}.app`);
+      const fwBin = "Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework";
+      must(fs.statSync(path.join(sub, fwBin)).ino === fs.statSync(path.join(app, fwBin)).ino, `${R.name}: dùng chung bộ chạy của app chính (hard link)`);
+      const subPlist = fs.readFileSync(path.join(sub, "Contents/Info.plist"), "utf8");
+      must(subPlist.includes(`com.pettaito.${v.slug}.${R.bundleId}`) && !subPlist.includes(`pettaito-${v.slug}</string>`), `${R.name}: mã app riêng, không giành link đăng nhập`);
+      must(fs.existsSync(path.join(sub, "Contents/Resources/sub.icns")), `${R.name}: có icon riêng`);
+      const subFiles = asarOf(path.join(sub, "Contents/Resources/app.asar"));
+      for (const f of MUST) must(subFiles.includes(f), `${R.name}: có ${f}`);
+      const exe = path.join(sub, "Contents/MacOS", v.name);
+      execSync(`codesign --verify --strict "${sub}"`, { stdio: "inherit" });
+      let out = "";
+      try {
+        out = execSync(`"${exe}"`, { env: { ...process.env, PT_SELFTEST: "1", ELECTRON_ENABLE_LOGGING: "1", ELECTRON_ENABLE_STACK_DUMPING: "1" }, timeout: 120_000, stdio: ["ignore", "pipe", "pipe"] }).toString();
+      } catch (e) {
+        out = `status=${e.status} signal=${e.signal}\n` + String(e.stdout || "") + String(e.stderr || "") + String(e.message || "");
+      }
+      console.log(out.split("\n").filter((l) => !/dbus|Fontconfig/i.test(l)).slice(-40).join("\n"));
+      if (!out.includes("PT_SELFTEST")) {
+        // chạy thử thất bại: in thêm thông tin để tìm lỗi
+        try {
+          console.log(execSync(`bash "${path.join(__dirname, "diag-sub.sh")}" "${app}" "${sub}"`, { timeout: 180_000 }).toString());
+        } catch {}
+      }
+      must(out.includes(`PT_SELFTEST ${role} OK ${R.name}`), `${R.name}: mở thử chạy được`);
+    }
+    if (v.subs && v.subs.length) execSync(`codesign --verify --deep --strict "${app}"`, { stdio: "inherit" });
   }
   for (const a of ["arm64"]) must(fs.existsSync(path.join(out, `${v.name}-mac-${a}.dmg`)), `có file ${v.name}-mac-${a}.dmg`);
+  // app con chạy được từ file cài .dmg (giống máy người dùng)
+  if (v.subs && v.subs.length) {
+    const dmg = path.join(out, `${v.name}-mac-arm64.dmg`);
+    console.log(`• Dung lượng ${path.basename(dmg)}: ${(fs.statSync(dmg).size / 1048576).toFixed(0)} MB`);
+    const mnt = execSync(`hdiutil attach -nobrowse -readonly "${dmg}" | awk -F'\\t' '/\\/Volumes\\//{print $NF; exit}'`).toString().trim();
+    try {
+      const inst = path.join(require("os").tmpdir(), "pt-install-test");
+      fs.rmSync(inst, { recursive: true, force: true });
+      fs.mkdirSync(inst);
+      // cài như updater.js (ditto giữ hard link)
+      execSync(`ditto "${mnt}/${v.name}.app" "${inst}/${v.name}.app"`);
+      execSync(`du -sh "${mnt}/${v.name}.app" "${inst}/${v.name}.app"`, { stdio: "inherit" });
+      const { ROLES } = require("./sub-roles");
+      for (const role of v.subs) {
+        const R = ROLES[role];
+        const exe = path.join(inst, `${v.name}.app/Contents/Helpers/${R.name}.app/Contents/MacOS`, v.name);
+        let o = "";
+        try {
+          o = execSync(`"${exe}"`, { env: { ...process.env, PT_SELFTEST: "1" }, timeout: 120_000, stdio: ["ignore", "pipe", "pipe"] }).toString();
+        } catch (e) {
+          o = String(e.stdout || "") + String(e.stderr || "");
+        }
+        must(o.includes(`PT_SELFTEST ${role} OK`), `${R.name}: chạy được sau khi cài từ .dmg`);
+      }
+      // chạy app chính đã cài, rồi app con nối vào app chính nhận đăng nhập
+      const hubExe = path.join(inst, `${v.name}.app/Contents/MacOS`, v.name);
+      const hub = require("child_process").spawn(hubExe, [], { stdio: "ignore" });
+      try {
+        const sock = path.join(require("os").homedir(), "Library/Application Support", v.name, "sub.sock");
+        for (let i = 0; i < 60 && !fs.existsSync(sock); i++) execSync("sleep 0.5");
+        must(fs.existsSync(sock), "app chính mở ổ cắm nội bộ cho app con");
+        for (const role of v.subs) {
+          const R = ROLES[role];
+          const exe = path.join(inst, `${v.name}.app/Contents/Helpers/${R.name}.app/Contents/MacOS`, v.name);
+          let o = "";
+          try {
+            o = execSync(`"${exe}"`, { env: { ...process.env, PT_HUBTEST: "1" }, timeout: 60_000, stdio: ["ignore", "pipe", "pipe"] }).toString();
+          } catch (e) {
+            o = String(e.stdout || "") + String(e.stderr || "");
+          }
+          if (!o.includes(`PT_HUBTEST ${role} OK`)) console.log(o.split("\n").slice(-20).join("\n"));
+          must(o.includes(`PT_HUBTEST ${role} OK`), `${R.name}: nối được app chính, nhận đăng nhập`);
+        }
+      } finally {
+        hub.kill();
+      }
+    } finally {
+      execSync(`hdiutil detach "${mnt}" -quiet || true`);
+    }
+  }
 } else if (process.platform === "win32") {
   const files = asarOf(path.join(out, "win-unpacked", "resources", "app.asar"));
   for (const f of MUST) must(files.includes(f), `win: có ${f}`);

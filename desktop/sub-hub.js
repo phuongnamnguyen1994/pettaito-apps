@@ -1,0 +1,122 @@
+// Phía app chính: mở / điều khiển các app con có icon riêng dưới Dock (xem sub-roles.js).
+// Chỉ bật trên Mac, bản đã đóng gói, và khi app con có thật trong ClickOn.app (bản cũ / PetTaiTo -> mở cửa sổ như trước).
+const { app, session, BrowserWindow } = require("electron");
+const fs = require("fs");
+const net = require("net");
+const { spawn } = require("child_process");
+const { ROLES, socketPath, bundlePath, lineStream, cookieForSet } = require("./sub-roles");
+
+const SITE_HOST = "pettaito.com";
+const peers = new Map(); // role -> send()
+const pending = new Map(); // role -> url cần mở khi app con kết nối xong
+const launching = new Map(); // role -> thời điểm mở
+let handlers = {};
+let server = null;
+
+/** app con này dùng được không */
+function has(role) {
+  if (process.platform !== "darwin" || !app.isPackaged || !server) return false;
+  const p = bundlePath(app, role);
+  return !!p && fs.existsSync(p);
+}
+
+function launch(role) {
+  const t = launching.get(role) || 0;
+  if (Date.now() - t < 15_000) return;
+  launching.set(role, Date.now());
+  spawn("/usr/bin/open", [bundlePath(app, role)], { detached: true, stdio: "ignore" }).unref();
+}
+
+/** mở trang trong app con (mở app con nếu chưa chạy); trả về true nếu đã giao cho app con */
+function open(role, url) {
+  if (!has(role)) return false;
+  const send = peers.get(role);
+  if (send) send({ t: "open", url: url || null });
+  else {
+    pending.set(role, url || null);
+    launch(role);
+  }
+  return true;
+}
+
+async function pettaitoCookies() {
+  try {
+    const all = await session.fromPartition("persist:pettaito").cookies.get({});
+    return all.filter((c) => String(c.domain || "").replace(/^\./, "").endsWith(SITE_HOST)).map(cookieForSet);
+  } catch {
+    return [];
+  }
+}
+
+/** ảnh tải xong ở cửa sổ Topaz / Canva (app con) -> các trang pettaito.com đang mở ở app chính + app con khác */
+function relayDownload(from, d) {
+  if (!d || typeof d.file !== "string") return;
+  fs.readFile(d.file, (err, bytes) => {
+    if (!err && bytes && bytes.length <= 300 * 1024 * 1024) {
+      for (const w of BrowserWindow.getAllWindows()) {
+        if (w.isDestroyed()) continue;
+        try {
+          if (w.webContents.getURL().startsWith("https://pettaito.com")) w.webContents.send("pt:webtool-download", { tool: d.tool, name: d.name, bytes });
+        } catch {}
+      }
+    }
+  });
+  for (const [role, send] of peers) if (role !== from) send({ t: "download", tool: d.tool, name: d.name, file: d.file });
+}
+
+function onPeer(sock) {
+  let role = null;
+  const send = lineStream(sock, async (m) => {
+    if (m.t === "hi" && ROLES[m.role]) {
+      role = m.role;
+      const old = peers.get(role);
+      peers.set(role, send);
+      if (old && old !== send) old({ t: "quit" });
+      launching.delete(role);
+      send({ t: "cookies", list: await pettaitoCookies() });
+      const url = pending.has(role) ? pending.get(role) : undefined;
+      pending.delete(role);
+      if (url !== undefined) send({ t: "open", url });
+      return;
+    }
+    if (!role) return;
+    if (m.t === "open-main") handlers.openMain?.(m.url);
+    else if (m.t === "open-viewer") handlers.openViewer?.(m.url);
+    else if (m.t === "open-app") handlers.openAppWindow?.(m.key, m.url);
+    else if (m.t === "web-tool") handlers.openWebTool?.(m.key, m.url);
+    else if (m.t === "download") relayDownload(role, m);
+  });
+  sock.on("error", () => {});
+  sock.on("close", () => {
+    if (role && peers.get(role) === send) peers.delete(role);
+  });
+}
+
+/** khởi động ổ cắm nội bộ; h = { openMain, openViewer, openAppWindow, openWebTool } của app chính */
+function start(hubName, h) {
+  handlers = h || {};
+  if (process.platform !== "darwin" || !app.isPackaged) return;
+  if (!Object.keys(ROLES).some((r) => fs.existsSync(bundlePath(app, r)))) return;
+  const sockFile = socketPath(app, hubName);
+  try {
+    fs.unlinkSync(sockFile);
+  } catch {}
+  server = net.createServer(onPeer);
+  server.on("error", (e) => {
+    console.error("sub-hub", e);
+    server = null;
+  });
+  server.listen(sockFile);
+  // đăng nhập đổi (token mới mỗi giờ, đăng xuất…) -> báo ngay cho app con
+  session.fromPartition("persist:pettaito").cookies.on("changed", (_e, c, _cause, removed) => {
+    if (!String(c.domain || "").replace(/^\./, "").endsWith(SITE_HOST) || !peers.size) return;
+    for (const send of peers.values()) send({ t: "cookie", cookie: cookieForSet(c), removed });
+  });
+}
+
+/** thoát app chính -> đóng luôn app con */
+function quitAll() {
+  for (const send of peers.values()) send({ t: "quit" });
+}
+
+module.exports = { start, has, open, quitAll };

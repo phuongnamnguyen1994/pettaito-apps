@@ -6,6 +6,8 @@ name: Build apps
 on:
   push:
     branches: [main]
+  # PR: đóng gói + tự kiểm tra (mở thử app con…) nhưng KHÔNG đăng bản mới
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -93,7 +95,7 @@ jobs:
 
   release:
     needs: [desktop, android]
-    if: needs.desktop.result == 'success' && needs.android.result == 'success'
+    if: github.event_name != 'pull_request' && needs.desktop.result == 'success' && needs.android.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
