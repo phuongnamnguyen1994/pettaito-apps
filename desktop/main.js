@@ -583,10 +583,16 @@ ipcMain.on("pt:open-viewer", (_e, url) => openViewer(url));
 ipcMain.handle("pt:open-app-window", (_e, key, url) => openAppWindow(String(key || ""), String(url || "")));
 // web công cụ bên ngoài (Dreamina, Canva…) ở cửa sổ riêng, nhớ đăng nhập
 ipcMain.handle("pt:open-web-tool", (_e, key, url) => openWebTool(String(key || ""), url ? String(url) : undefined));
+// AI ClickOn gửi ảnh sang Topaz Web / Canva: mở web đó và đặt sẵn ảnh vào trang
+ipcMain.handle("pt:web-tool-send", (_e, key, files) => {
+  key = String(key || "");
+  if (!webTools.TOOLS[key]) return false;
+  return openWebTool(key, undefined, webTools.writeTemp(files));
+});
 /** Topaz Web trên Mac = app con có icon Dock riêng; còn lại mở cửa sổ trong app chính */
-function openWebTool(key, url) {
-  if (key === "topaz" && subHub.open("topaz", url)) return true;
-  return webTools.open(key, url);
+function openWebTool(key, url, files) {
+  if (key === "topaz" && subHub.open("topaz", url, files)) return true;
+  return webTools.open(key, url, files);
 }
 // lưu file vào thư mục con (AI ClickOn)
 saveFolder.setup();
@@ -604,7 +610,7 @@ app.whenReady().then(() => {
   );
   setupSession();
   webTools.setup({ icon: icon("icon.png"), setupDownloads: (ses) => downloads.setup(ses) });
-  subHub.start(variant.name, { openMain, openViewer, openAppWindow: (k, u) => openAppWindow(String(k || ""), String(u || "")), openWebTool: (k, u) => openWebTool(String(k || ""), u ? String(u) : undefined) });
+  subHub.start(variant.name, { openMain, openViewer, openAppWindow: (k, u) => openAppWindow(String(k || ""), String(u || "")), openWebTool: (k, u, f) => openWebTool(String(k || ""), u ? String(u) : undefined, Array.isArray(f) ? f : undefined) });
   createWindow();
   buildTray();
   focus.init(() => {
