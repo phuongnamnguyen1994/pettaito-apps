@@ -427,6 +427,7 @@ function buildTray() {
 function refreshTrayMenu() {
   if (!tray) return;
   const up = updater.hasUpdate();
+  const dl = updater.downloading();
   const menu = () =>
     Menu.buildFromTemplate([
       { label: `Mở ${variant.name}`, click: show },
@@ -437,7 +438,15 @@ function refreshTrayMenu() {
       { label: "Ghép dính Zalo bên cạnh", type: "checkbox", checked: dock.current() === "zalo", click: () => toggleDock("zalo") },
       { label: "Ghép dính Claude bên cạnh", type: "checkbox", checked: dock.current() === "claude", click: () => toggleDock("claude") },
       { label: "Khung Claude trong Pettaito", click: () => { show(); claudePanel.toggle(win); } },
-      ...(up ? [{ label: `⬆️ Cập nhật lên bản ${up.version} & mở lại`, click: () => updater.install(variant.name) }] : [{ label: "Kiểm tra cập nhật", click: () => updater.checkNow(variant.name, true) }]),
+      // bấm là hỏi GitHub ngay, tải bản MỚI NHẤT (nếu chưa có), tải xong tự cài + mở lại
+      {
+        label: dl
+          ? `⏳ Đang tải bản ${dl.version}… ${dl.pct}% (xong tự mở lại)`
+          : up
+            ? `⬆️ Cập nhật lên bản mới nhất (${up.version}) & mở lại`
+            : "Cập nhật lên bản mới nhất",
+        click: () => updater.updateNow(variant.name),
+      },
       { type: "separator" },
       {
         label: "Mở cùng máy tính",
