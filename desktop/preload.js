@@ -25,6 +25,8 @@ contextBridge.exposeInMainWorld("ptNative", {
   openMain: (url) => ipcRenderer.send("pt:open-main", url),
   /** mở file (PDF, ảnh…) trong cửa sổ xem riêng, tự do, có zoom + kéo di chuyển */
   openViewer: (url) => ipcRenderer.send("pt:open-viewer", url),
+  /** mở app lớn (vd AI ClickOn) ở cửa sổ rời, tách khỏi cửa sổ chat; trả về true nếu mở được */
+  openAppWindow: (key, url) => ipcRenderer.invoke("pt:open-app-window", key, url),
   /** mở web công cụ (Dreamina, Canva) ở cửa sổ riêng, đăng nhập 1 lần là nhớ; trả về true nếu mở được */
   openWebTool: (key, url) => ipcRenderer.invoke("pt:open-web-tool", key, url),
   /** ảnh vừa tải xong trong cửa sổ Canva / Topaz Web: { tool, name, bytes } */

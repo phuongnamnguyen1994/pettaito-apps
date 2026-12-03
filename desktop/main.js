@@ -94,6 +94,10 @@ function createWindow() {
       openViewer(url);
       return { action: "deny" };
     }
+    if (appKeyOf(url)) {
+      openAppWindow(appKeyOf(url), url);
+      return { action: "deny" };
+    }
     if (isArtifact(url)) {
       openArtifact(url);
       return { action: "deny" };
@@ -305,6 +309,67 @@ function openArtifact(url) {
   });
 }
 
+// ---------------------------------------------------------------- Cửa sổ app riêng (AI ClickOn…)
+// App lớn trong pettaito.com (đường dẫn nằm trong APP_WINDOWS) mở ở cửa sổ rời, tách khỏi cửa sổ chat:
+// kéo sang màn hình khác, phóng to, đóng riêng. Mở lại thì chỉ đưa cửa sổ đang có lên trước.
+const APP_WINDOWS = { aiclickon: { prefix: `${SITE}/aiclickon/`, title: "AI ClickOn" } };
+const appWins = new Map(); // khoá app -> cửa sổ
+function appKeyOf(url) {
+  return Object.keys(APP_WINDOWS).find((k) => String(url || "").startsWith(APP_WINDOWS[k].prefix)) || null;
+}
+function openAppWindow(key, url) {
+  const cfg = APP_WINDOWS[key];
+  if (!cfg) return false;
+  url = String(url || "");
+  if (url.startsWith("/")) url = SITE + url;
+  if (!url.startsWith(cfg.prefix)) return false;
+  const had = appWins.get(key);
+  if (had && !had.isDestroyed()) {
+    if (had.isMinimized()) had.restore();
+    had.show();
+    had.focus();
+    return true;
+  }
+  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  const w = Math.min(1600, area.width - 40);
+  const h = Math.min(1000, area.height - 40);
+  const v = new BrowserWindow({
+    width: w,
+    height: h,
+    x: area.x + Math.round((area.width - w) / 2),
+    y: area.y + Math.round((area.height - h) / 2),
+    minWidth: 480,
+    minHeight: 360,
+    title: cfg.title,
+    backgroundColor: "#0b0b0d",
+    icon: icon("icon.png"),
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      partition: "persist:pettaito", // dùng chung đăng nhập
+      spellcheck: false,
+    },
+  });
+  appWins.set(key, v);
+  v.on("closed", () => appWins.delete(key));
+  v.loadURL(url);
+  v.webContents.setWindowOpenHandler(({ url: u }) => {
+    if (u.startsWith(`${SITE}/xem?`)) openViewer(u);
+    else if (isArtifact(u)) openArtifact(u);
+    else if (u.startsWith(cfg.prefix) || u.startsWith(`${SITE}/api/files/`)) return { action: "allow" };
+    else if (u.startsWith(SITE)) openMain(u);
+    else shell.openExternal(u);
+    return { action: "deny" };
+  });
+  v.webContents.on("will-navigate", (e, u) => {
+    if (u.startsWith(cfg.prefix)) return;
+    e.preventDefault();
+    if (u.startsWith(SITE)) openMain(u);
+    else shell.openExternal(u);
+  });
+  return true;
+}
+
 function openMain(url) {
   show();
   if (url && win) win.loadURL(url.startsWith("http") ? url : `${SITE}${url}`);
@@ -486,6 +551,7 @@ ipcMain.on("pt:claude-reload", () => claudePanel.reload());
 ipcMain.on("pt:mini-hide", () => mini && mini.hide());
 ipcMain.on("pt:open-main", (_e, url) => openMain(url));
 ipcMain.on("pt:open-viewer", (_e, url) => openViewer(url));
+ipcMain.handle("pt:open-app-window", (_e, key, url) => openAppWindow(String(key || ""), String(url || "")));
 // web công cụ bên ngoài (Dreamina, Canva…) ở cửa sổ riêng, nhớ đăng nhập
 ipcMain.handle("pt:open-web-tool", (_e, key, url) => webTools.open(String(key || ""), url ? String(url) : undefined));
 ipcMain.handle("pt:focused", () => !!win && win.isVisible() && win.isFocused());
