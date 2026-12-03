@@ -221,7 +221,7 @@ function setupIpc() {
     return webTools.open(key, url ? String(url) : undefined);
   });
   // AI ClickOn gửi ảnh sang Topaz Web / Canva: ghi file tạm, Topaz là app con khác -> nhờ app chính chuyển
-  ipcMain.handle("pt:web-tool-send", (_e, key, files, url) => {
+  ipcMain.handle("pt:web-tool-send", (_e, key, files, url, opt) => {
     key = String(key || "");
     if (!webTools.TOOLS[key]) return false;
     const paths = webTools.writeTemp(files);
@@ -230,7 +230,7 @@ function setupIpc() {
       hub?.({ t: "web-tool", key, url, files: paths });
       return !!hub;
     }
-    return webTools.open(key, url, paths);
+    return webTools.open(key, url, paths, opt && typeof opt.prompt === "string" ? opt.prompt : "");
   });
   // các việc chỉ app chính có (khung Claude, ghép dính, thu nhỏ…): trả lời rỗng cho trang khỏi treo
   // lưu ô cắt vào thư mục con (AI ClickOn) — giống app chính

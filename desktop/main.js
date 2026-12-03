@@ -584,16 +584,17 @@ ipcMain.handle("pt:open-app-window", (_e, key, url) => openAppWindow(String(key 
 // web công cụ bên ngoài (Dreamina, Canva…) ở cửa sổ riêng, nhớ đăng nhập
 ipcMain.handle("pt:open-web-tool", (_e, key, url) => openWebTool(String(key || ""), url ? String(url) : undefined));
 // AI ClickOn gửi ảnh sang Topaz Web / Canva: mở web đó và đặt sẵn ảnh vào trang
-ipcMain.handle("pt:web-tool-send", (_e, key, files, url) => {
+ipcMain.handle("pt:web-tool-send", (_e, key, files, url, opt) => {
   key = String(key || "");
   if (!webTools.TOOLS[key]) return false;
   // url: trang cần mở (vd Canva Background Remover); web-tools tự kiểm tra đúng tên miền
-  return openWebTool(key, url ? String(url) : undefined, webTools.writeTemp(files));
+  // opt.prompt: chữ gõ sẵn vào ô prompt của trang (Dreamina)
+  return openWebTool(key, url ? String(url) : undefined, webTools.writeTemp(files), opt && typeof opt.prompt === "string" ? opt.prompt : "");
 });
 /** Topaz Web trên Mac = app con có icon Dock riêng; còn lại mở cửa sổ trong app chính */
-function openWebTool(key, url, files) {
+function openWebTool(key, url, files, text) {
   if (key === "topaz" && subHub.open("topaz", url, files)) return true;
-  return webTools.open(key, url, files);
+  return webTools.open(key, url, files, text);
 }
 // lưu file vào thư mục con (AI ClickOn)
 saveFolder.setup();
