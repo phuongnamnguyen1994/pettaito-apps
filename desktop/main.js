@@ -11,6 +11,7 @@ const claudePanel = require("./claude-panel");
 const focus = require("./focus");
 const downloads = require("./downloads");
 const webTools = require("./web-tools");
+const saveFolder = require("./save-folder");
 
 const SITE = "https://pettaito.com";
 let win = null;
@@ -554,6 +555,8 @@ ipcMain.on("pt:open-viewer", (_e, url) => openViewer(url));
 ipcMain.handle("pt:open-app-window", (_e, key, url) => openAppWindow(String(key || ""), String(url || "")));
 // web công cụ bên ngoài (Dreamina, Canva…) ở cửa sổ riêng, nhớ đăng nhập
 ipcMain.handle("pt:open-web-tool", (_e, key, url) => webTools.open(String(key || ""), url ? String(url) : undefined));
+// lưu file vào thư mục con (AI ClickOn)
+saveFolder.setup();
 ipcMain.handle("pt:focused", () => !!win && win.isVisible() && win.isFocused());
 
 app.whenReady().then(() => {
