@@ -2,7 +2,7 @@
 // Trình duyệt chỉ tải về Downloads, không tạo được thư mục con -> app làm thay.
 // An toàn: chỉ ghi vào Tải về (Downloads) hoặc thư mục người dùng tự chọn qua hộp thoại, chỉ file ảnh,
 // tên thư mục con / tên file không được chứa dấu "/" hay "..".
-const { app, dialog, ipcMain, shell, BrowserWindow } = require("electron");
+const { app, dialog, ipcMain, shell, BrowserWindow, clipboard, nativeImage } = require("electron");
 const path = require("path");
 const fs = require("fs");
 
@@ -50,6 +50,27 @@ function fromSite(e) {
 
 function setup() {
   ipcMain.handle("pt:folder-default", (e) => (fromSite(e) ? app.getPath("downloads") : null));
+  // ảnh đang nằm trong bộ nhớ tạm của máy (copy từ Photoshop…): trang AI ClickOn dán thành node.
+  // Trang web không đọc được mọi định dạng app khác đưa ra (TIFF, PICT…), app đọc giúp rồi đổi sang PNG.
+  ipcMain.handle("pt:clipboard-image", (e) => {
+    if (!fromSite(e)) return null;
+    try {
+      let img = clipboard.readImage();
+      if (img.isEmpty()) {
+        for (const f of clipboard.availableFormats()) {
+          if (!/tiff|png|jpe?g|bmp/i.test(f)) continue;
+          const buf = clipboard.readBuffer(f);
+          if (buf && buf.length) img = nativeImage.createFromBuffer(buf);
+          if (!img.isEmpty()) break;
+        }
+      }
+      if (img.isEmpty()) return null;
+      const png = img.toPNG();
+      return png.length && png.length < 300 * 1024 * 1024 ? { bytes: png, width: img.getSize().width, height: img.getSize().height } : null;
+    } catch {
+      return null;
+    }
+  });
   ipcMain.handle("pt:folder-pick", async (e, start) => {
     if (!fromSite(e)) return null;
     const w = BrowserWindow.fromWebContents(e.sender);
