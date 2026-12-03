@@ -1,11 +1,15 @@
 #!/bin/bash
 # Tìm lỗi khi app con không mở được (chỉ chạy lúc build thất bại). $1 = app chính, $2 = app con
-APP="$1"; SUB="$2"; EXE="$SUB/Contents/MacOS/$(basename "$APP" .app)"
-echo "== lldb"
-PT_SELFTEST=1 lldb --batch -o "settings set target.env-vars PT_SELFTEST=1" -o run -o "bt 30" -- "$EXE" 2>&1 | grep -v "^\s*$" | tail -60
-echo "== Frameworks thật (không symlink)"
-T=$(mktemp -d)/X.app; cp -R "$SUB" "$T"; rm "$T/Contents/Frameworks"; cp -R "$APP/Contents/Frameworks" "$T/Contents/Frameworks"
-PT_SELFTEST=1 "$T/Contents/MacOS/$(basename "$APP" .app)" 2>&1 | tail -5; echo "exit=$?"
-echo "== app chính chạy 8 giây"
-"$APP/Contents/MacOS/$(basename "$APP" .app)" > /tmp/main.log 2>&1 & P=$!; sleep 8; if kill -0 $P 2>/dev/null; then echo "app chính vẫn chạy"; kill $P; else echo "app chính đã thoát"; tail -5 /tmp/main.log; fi
+APP="$1"; SUB="$2"; N=$(basename "$APP" .app); FW="$APP/Contents/Frameworks"
+try() { # $1 tên thử, app ở $T
+  local out; out=$(PT_SELFTEST=1 "$T/Contents/MacOS/$N" 2>&1 | grep PT_SELFTEST); echo "== $1: ${out:-HỎNG}"
+}
+mk() { T=$(mktemp -d)/X.app; cp -R "$SUB" "$T"; rm "$T/Contents/Frameworks"; mkdir "$T/Contents/Frameworks"; }
+mk; for f in "$FW"/*; do ln -s "$f" "$T/Contents/Frameworks/"; done; try "từng mục symlink (tuyệt đối)"
+mk; for f in "$FW"/*; do b=$(basename "$f"); if [[ "$b" == *Helper* ]]; then cp -R "$f" "$T/Contents/Frameworks/"; else ln -s "$f" "$T/Contents/Frameworks/"; fi; done; try "chép Helper, symlink phần còn lại"
+mk; for f in "$FW"/*; do b=$(basename "$f"); if [[ "$b" == "Electron Framework.framework" ]]; then cp -R "$f" "$T/Contents/Frameworks/"; else ln -s "$f" "$T/Contents/Frameworks/"; fi; done; try "chép Electron Framework, symlink phần còn lại"
+mk; mkdir -p "$T/Contents/Frameworks/Electron Framework.framework"; for f in "$FW/Electron Framework.framework"/*; do ln -s "$f" "$T/Contents/Frameworks/Electron Framework.framework/"; done; for f in "$FW"/*; do b=$(basename "$f"); [[ "$b" == "Electron Framework.framework" ]] || ln -s "$f" "$T/Contents/Frameworks/"; done; try "framework là thư mục thật chứa symlink"
+mk; rmdir "$T/Contents/Frameworks"; ln -s "$FW" "$T/Contents/Frameworks"; try "symlink tuyệt đối cả thư mục"
+ls -la "$FW" "$FW/Electron Framework.framework" "$FW/Electron Framework.framework/Versions/A" 2>&1 | head -40
+du -sh "$FW"/* 2>&1
 true
