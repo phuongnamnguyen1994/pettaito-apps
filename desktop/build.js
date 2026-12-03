@@ -108,9 +108,15 @@ if (process.platform === "darwin") {
       try {
         out = execSync(`"${exe}"`, { env: { ...process.env, PT_SELFTEST: "1" }, timeout: 120_000, stdio: ["ignore", "pipe", "pipe"] }).toString();
       } catch (e) {
-        out = String(e.stdout || "") + String(e.stderr || "") + String(e.message || "");
+        out = `status=${e.status} signal=${e.signal}\n` + String(e.stdout || "") + String(e.stderr || "") + String(e.message || "");
       }
-      console.log(out.split("\n").filter((l) => /PT_SELFTEST|FATAL|Error/i.test(l)).join("\n"));
+      console.log(out.split("\n").filter((l) => !/dbus|Fontconfig/i.test(l)).slice(-40).join("\n"));
+      if (!out.includes("PT_SELFTEST")) {
+        // chạy thử thất bại: in thêm thông tin để tìm lỗi
+        try {
+          console.log(execSync(`codesign -dvv "${sub}" 2>&1; ls -la "${sub}/Contents" "${sub}/Contents/MacOS"; log show --last 2m --predicate 'process == "kernel" AND eventMessage CONTAINS "${v.name}"' 2>/dev/null | tail -20`).toString());
+        } catch {}
+      }
       must(out.includes(`PT_SELFTEST ${role} OK ${R.name}`), `${R.name}: mở thử chạy được`);
     }
     if (v.subs && v.subs.length) execSync(`codesign --verify --deep "${app}"`, { stdio: "inherit" });
