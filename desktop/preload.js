@@ -56,6 +56,8 @@ contextBridge.exposeInMainWorld("ptNative", {
   claudeLocalStatus: () => ipcRenderer.invoke("pt:claude-local-status"),
   claudeLocalRun: (req) => ipcRenderer.invoke("pt:claude-local-run", req),
   claudeLocalStop: () => ipcRenderer.send("pt:claude-local-stop"),
+  /** đăng nhập Claude Code bằng gói Claude của người dùng (mở trình duyệt, bấm Authorize); { ok } khi xong */
+  claudeLocalLogin: () => ipcRenderer.invoke("pt:claude-local-login"),
   /** Không làm phiền: { on, until, label, allowImportant } */
   focusInfo: () => ipcRenderer.invoke("pt:focus-get"),
   setFocus: (mode) => ipcRenderer.send("pt:focus-set", mode),
