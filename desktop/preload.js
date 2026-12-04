@@ -52,6 +52,10 @@ contextBridge.exposeInMainWorld("ptNative", {
   claudeOpen: () => ipcRenderer.invoke("pt:claude-open"),
   setClaudeWidth: (w) => ipcRenderer.send("pt:claude-width", w),
   reloadClaude: () => ipcRenderer.send("pt:claude-reload"),
+  /** Claude cá nhân: nhờ Claude Code cài trên máy này (gói Claude của người dùng) trả lời 1 lượt, không có công cụ nào */
+  claudeLocalStatus: () => ipcRenderer.invoke("pt:claude-local-status"),
+  claudeLocalRun: (req) => ipcRenderer.invoke("pt:claude-local-run", req),
+  claudeLocalStop: () => ipcRenderer.send("pt:claude-local-stop"),
   /** Không làm phiền: { on, until, label, allowImportant } */
   focusInfo: () => ipcRenderer.invoke("pt:focus-get"),
   setFocus: (mode) => ipcRenderer.send("pt:focus-set", mode),
