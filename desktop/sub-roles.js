@@ -1,4 +1,4 @@
-// App con có icon riêng dưới Dock (chỉ Mac): AI ClickOn, Topaz Web.
+// App con có icon riêng dưới Dock (chỉ Mac): AI ClickOn, Topaz Web, Artifact (trang artifact + khung sửa trang).
 // macOS chỉ cho mỗi app 1 icon Dock, nên mỗi cửa sổ muốn icon riêng phải là 1 app riêng.
 // Lúc đóng gói, build tạo sẵn các app con nhỏ trong ClickOn.app/Contents/Helpers/ (dùng chung bộ chạy Electron
 // của app chính, không tốn thêm dung lượng). App chính và app con nói chuyện qua 1 ổ cắm nội bộ (sub.sock):
@@ -8,6 +8,7 @@ const path = require("path");
 const ROLES = {
   aiclickon: { name: "AI ClickOn", bundleId: "ai", icon: "sub-aiclickon", tool: null },
   topaz: { name: "Topaz Web", bundleId: "topaz", icon: "sub-topaz", tool: "topaz" },
+  artifact: { name: "Artifact", bundleId: "artifact", icon: "sub-artifact", tool: null },
 };
 
 /** ổ cắm nội bộ nằm trong thư mục dữ liệu của app chính */

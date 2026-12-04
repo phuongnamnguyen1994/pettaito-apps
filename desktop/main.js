@@ -275,6 +275,8 @@ function openArtifact(url) {
   // /p/<mã>/<file> là file ảnh trong trang, không phải trang
   if (m[1] === "p" && /^\/p\/[A-Za-z0-9]+\/[^/?#]/.test(new URL(url).pathname)) return shell.openExternal(url);
   const id = m[2];
+  // Mac: mở bằng app con "Artifact" có icon Dock riêng (nếu bản này có)
+  if (subHub.open("artifact", url)) return;
   const had = artifacts.get(id);
   if (had && !had.isDestroyed()) {
     if (had.isMinimized()) had.restore();

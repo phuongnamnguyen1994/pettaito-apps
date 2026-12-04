@@ -1,5 +1,6 @@
 // Phía app con (AI ClickOn / Topaz Web) có icon riêng dưới Dock — xem sub-roles.js.
-// App con chỉ mở 1 việc: AI ClickOn = trang /aiclickon/ (+ cửa sổ Canva, Dreamina mở từ đó); Topaz Web = web Topaz.
+// App con chỉ mở 1 việc: AI ClickOn = trang /aiclickon/ (+ cửa sổ Canva, Dreamina mở từ đó); Topaz Web = web Topaz;
+// Artifact = các trang artifact (/team/artifact/<mã>), mỗi trang 1 cửa sổ.
 // Đăng nhập pettaito.com lấy từ app chính (cookie), không phải đăng nhập lại. Đóng hết cửa sổ = thoát app con.
 const { app, BrowserWindow, Menu, shell, session, ipcMain, Notification, screen, nativeImage } = require("electron");
 const path = require("path");
@@ -29,7 +30,7 @@ function migrateOnce() {
   const mark = path.join(dst, ".copied-from-hub");
   if (fs.existsSync(mark)) return;
   const src = path.join(app.getPath("appData"), variant.hubName, "Partitions");
-  const parts = role === "aiclickon" ? { pettaito: ["Local Storage", "IndexedDB"], "web-canva": ["Local Storage", "Cookies"], "web-dreamina": ["Local Storage", "Cookies"] } : { [`web-${R.tool}`]: ["Local Storage", "Cookies"] };
+  const parts = role === "artifact" ? { pettaito: ["Local Storage"] } : role === "aiclickon" ? { pettaito: ["Local Storage", "IndexedDB"], "web-canva": ["Local Storage", "Cookies"], "web-dreamina": ["Local Storage", "Cookies"] } : { [`web-${R.tool}`]: ["Local Storage", "Cookies"] };
   for (const [part, items] of Object.entries(parts)) {
     for (const it of items) {
       const from = path.join(src, part, it);
@@ -122,6 +123,7 @@ function localDownload(d) {
 function openHere(url, files) {
   if (app.isReady()) app.focus({ steal: true }); // bấm từ app chính -> đưa app con lên trước
   if (role === "aiclickon") return openAiClickOn(url);
+  if (role === "artifact") return openArtifact(url);
   webTools.open(R.tool, url || undefined, Array.isArray(files) ? files : undefined);
 }
 
@@ -175,6 +177,83 @@ function openAiClickOn(url) {
     if (u.startsWith(prefix)) return;
     e.preventDefault();
     if (u.startsWith(SITE)) hub?.({ t: "open-main", url: u });
+    else shell.openExternal(u);
+  });
+}
+
+// ---------------------------------------------------------------- Artifact: mỗi trang 1 cửa sổ
+const ARTIFACT_RE = /^https:\/\/pettaito\.com\/(team\/artifact|p)\/([A-Za-z0-9]{12,32})(?:[/?#]|$)/;
+const isArtifact = (u) => ARTIFACT_RE.test(String(u || ""));
+const artWins = new Map(); // mã trang -> cửa sổ
+function openArtifact(url) {
+  url = String(url || "");
+  if (url.startsWith("/")) url = SITE + url;
+  let m = url.match(ARTIFACT_RE);
+  if (!m) {
+    // bấm icon dưới Dock: đưa cửa sổ đang mở lên, chưa có thì mở lại trang xem gần nhất
+    const open = [...artWins.values()].filter((w) => !w.isDestroyed());
+    if (open.length) {
+      const w = open[open.length - 1];
+      if (w.isMinimized()) w.restore();
+      w.show();
+      w.focus();
+      return;
+    }
+    try {
+      url = fs.readFileSync(lastUrlFile(), "utf8").trim();
+    } catch {}
+    m = url.match(ARTIFACT_RE);
+    if (!m) {
+      // chưa từng mở trang nào -> mở app chính rồi tắt app con
+      hub?.({ t: "open-main", url: `${SITE}/team/chat` });
+      return app.quit();
+    }
+  }
+  // /p/<mã>/<file> là file ảnh trong trang, không phải trang
+  if (m[1] === "p" && /^\/p\/[A-Za-z0-9]+\/[^/?#]/.test(new URL(url).pathname)) return shell.openExternal(url);
+  const id = m[2];
+  try {
+    fs.writeFileSync(lastUrlFile(), `${SITE}/team/artifact/${id}`);
+  } catch {}
+  const had = artWins.get(id);
+  if (had && !had.isDestroyed()) {
+    if (had.isMinimized()) had.restore();
+    had.show();
+    had.focus();
+    return;
+  }
+  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  const w = Math.min(1280, area.width - 80);
+  const h = Math.min(860, area.height - 60);
+  const off = (artWins.size % 6) * 28;
+  const v = new BrowserWindow({
+    width: w,
+    height: h,
+    x: area.x + Math.round((area.width - w) / 2) + off,
+    y: area.y + Math.round((area.height - h) / 2) + off,
+    minWidth: 360,
+    minHeight: 300,
+    title: R.name,
+    backgroundColor: "#090909",
+    icon: icon(`${R.icon}.png`),
+    autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname, "preload.js"), partition: "persist:pettaito", spellcheck: false },
+  });
+  artWins.set(id, v);
+  v.on("closed", () => artWins.delete(id));
+  v.loadURL(`${SITE}/team/artifact/${id}?w=1`);
+  v.webContents.setWindowOpenHandler(({ url: u }) => {
+    if (isArtifact(u)) openArtifact(u);
+    else if (u.startsWith(`${SITE}/xem?`)) hub?.({ t: "open-viewer", url: u });
+    else if (u.startsWith(SITE)) hub?.({ t: "open-main", url: u });
+    else shell.openExternal(u);
+    return { action: "deny" };
+  });
+  v.webContents.on("will-navigate", (e, u) => {
+    if (u.startsWith(`${SITE}/team/artifact/${id}`) || u.startsWith(`${SITE}/login`)) return;
+    e.preventDefault();
+    if (isArtifact(u)) openArtifact(u);
+    else if (u.startsWith(SITE)) hub?.({ t: "open-main", url: u });
     else shell.openExternal(u);
   });
 }
