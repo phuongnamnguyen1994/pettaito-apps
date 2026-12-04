@@ -87,6 +87,53 @@ function exists(p) {
     return false;
   }
 }
+/**
+ * Claude Code đi kèm app Claude (Claude Desktop): máy không cài lệnh `claude` riêng vẫn có bản này, vd. trên Mac
+ * ~/Library/Application Support/Claude/claude-code/<phiên bản>/<mã>/claude.app/Contents/MacOS/claude.
+ * Thư mục đổi theo mỗi lần app Claude cập nhật nên phải dò, lấy bản mới nhất.
+ */
+function desktopBundled() {
+  const root = WIN
+    ? path.join(process.env.APPDATA || "", "Claude", "claude-code")
+    : process.platform === "darwin"
+      ? path.join(os.homedir(), "Library", "Application Support", "Claude", "claude-code")
+      : path.join(os.homedir(), ".config", "Claude", "claude-code");
+  const want = WIN ? "claude.exe" : "claude";
+  const found = [];
+  const walk = (dir, depth) => {
+    let list = [];
+    try {
+      list = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (e) {
+      return;
+    }
+    for (const it of list) {
+      const p = path.join(dir, it.name);
+      if (it.isDirectory()) {
+        if (depth < 6) walk(p, depth + 1);
+      } else if (it.name === want) found.push(p);
+    }
+  };
+  let vers = [];
+  try {
+    vers = fs.readdirSync(root).filter((v) => /^\d+(\.\d+)+/.test(v));
+  } catch (e) {}
+  const num = (v) => v.split(".").map((x) => parseInt(x, 10) || 0);
+  vers.sort((a, b) => {
+    const x = num(a);
+    const y = num(b);
+    for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (y[i] || 0) - (x[i] || 0);
+    return 0;
+  });
+  for (const v of vers) {
+    walk(path.join(root, v), 0);
+    if (found.length) {
+      // nhiều bản cùng phiên bản: lấy file mới nhất
+      return found.map((p) => ({ p, t: fs.statSync(p).mtimeMs })).sort((a, b) => b.t - a.t)[0].p;
+    }
+  }
+  return null;
+}
 function findBin() {
   if (bin && exists(bin)) return Promise.resolve(bin);
   bin = null;
@@ -101,7 +148,8 @@ function findBin() {
         .map((s) => s.trim())
         .filter((s) => s && path.isAbsolute(s) && exists(s))
         .pop();
-      bin = p || null;
+      // không có lệnh claude riêng -> dùng bản đi kèm app Claude
+      bin = p || desktopBundled();
       resolve(bin);
     };
     if (WIN) execFile("where", ["claude"], { timeout: 8000, windowsHide: true }, (err, out) => done(err ? "" : out));
@@ -146,7 +194,20 @@ function run(binPath, args, input, timeout) {
   });
 }
 
-const MISSING = "Máy này chưa cài Claude Code. Cài tại claude.com/claude-code, mở Terminal gõ claude rồi đăng nhập bằng tài khoản Claude của bạn.";
+const MISSING = "Máy này chưa có Claude Code. Cài app Claude (claude.com/download) rồi mở lại app này.";
+const NEED_LOGIN = "Claude Code trên máy chưa đăng nhập. Bấm Đăng nhập, trình duyệt mở ra thì bấm Authorize bằng tài khoản Claude của bạn.";
+let loggingIn = null; // tiến trình đăng nhập đang chờ người dùng bấm trên trình duyệt
+
+/** Claude Code trên máy đã đăng nhập chưa (claude auth status --json) */
+async function loggedIn(b) {
+  const r = await run(b, ["auth", "status", "--json"], null, 20_000);
+  try {
+    return !!JSON.parse(r.out.slice(r.out.indexOf("{"))).loggedIn;
+  } catch (e) {
+    // bản cũ chưa có lệnh này: coi như đã đăng nhập, chạy thật sẽ báo nếu chưa
+    return r.code === 0 || !/logged|login|auth/i.test(r.out + r.err);
+  }
+}
 
 function setup() {
   // có dùng được không: { ok, version } hoặc { ok: false, reason }
@@ -156,7 +217,34 @@ function setup() {
     if (!b) return { ok: false, reason: MISSING };
     const r = await run(b, ["--version"], null, 15_000);
     if (r.code !== 0) return { ok: false, reason: MISSING };
+    if (!(await loggedIn(b))) return { ok: false, needLogin: true, reason: NEED_LOGIN };
     return { ok: true, version: r.out.trim().slice(0, 60) };
+  });
+  // đăng nhập Claude Code bằng gói Claude của người dùng: Claude Code tự mở trình duyệt, người dùng bấm Authorize.
+  // Trả về { ok } khi xong (chờ tối đa 5 phút).
+  ipcMain.handle("pt:claude-local-login", async (e) => {
+    if (!fromSite(e)) return { ok: false, error: "Không dùng được ở trang này" };
+    const b = await findBin();
+    if (!b) return { ok: false, error: MISSING };
+    if (loggingIn) loggingIn.kill();
+    const cwd = path.join(app.getPath("temp"), "pettaito-claude");
+    try {
+      fs.mkdirSync(cwd, { recursive: true });
+    } catch (err) {}
+    const code = await new Promise((resolve) => {
+      // để ngỏ stdin (không đóng) cho Claude Code chờ trình duyệt gọi về
+      const child = spawn(b, ["auth", "login", "--claudeai"], { cwd, env: envFor(b), windowsHide: true, shell: WIN && /\.cmd$/i.test(b), stdio: ["pipe", "ignore", "ignore"] });
+      loggingIn = child;
+      const timer = setTimeout(() => child.kill(), 5 * 60_000);
+      child.on("error", () => resolve(-1));
+      child.on("close", (c) => {
+        clearTimeout(timer);
+        if (loggingIn === child) loggingIn = null;
+        resolve(c);
+      });
+    });
+    if (await loggedIn(b)) return { ok: true };
+    return { ok: false, error: code === 0 ? NEED_LOGIN : "Chưa đăng nhập xong. Bấm Đăng nhập để thử lại." };
   });
   // chạy 1 lượt: { system, prompt } -> { ok, text } hoặc { ok: false, error }
   ipcMain.handle("pt:claude-local-run", async (e, req) => {
@@ -181,7 +269,7 @@ function setup() {
     if (!j || j.is_error || !text) {
       const why = (text || r.err || r.out || "").trim().slice(0, 300);
       if (/log ?in|\/login|not authenticated|authentication|OAuth|401/i.test(why))
-        return { ok: false, error: "Claude Code trên máy chưa đăng nhập. Mở Terminal gõ claude rồi đăng nhập bằng tài khoản Claude của bạn." };
+        return { ok: false, needLogin: true, error: NEED_LOGIN };
       if (/limit|quota|429/i.test(why)) return { ok: false, error: `Gói Claude của bạn đang hết hạn mức: ${why}` };
       return { ok: false, error: `Claude trên máy chưa trả lời được${why ? `: ${why}` : ""}` };
     }
@@ -191,6 +279,7 @@ function setup() {
     if (fromSite(e) && running) running.kill();
   });
   app.on("before-quit", () => {
+    if (loggingIn) loggingIn.kill();
     if (running) running.kill();
   });
 }
