@@ -18,6 +18,7 @@ const downloads = require("./downloads");
 const webTools = require("./web-tools");
 const subHub = require("./sub-hub");
 const saveFolder = require("./save-folder");
+const claudeLocal = require("./claude-local");
 
 const SITE = "https://pettaito.com";
 let win = null;
@@ -598,6 +599,7 @@ function openWebTool(key, url, files, text) {
 }
 // lưu file vào thư mục con (AI ClickOn)
 saveFolder.setup();
+claudeLocal.setup();
 ipcMain.handle("pt:focused", () => !!win && win.isVisible() && win.isFocused());
 
 app.whenReady().then(() => {
