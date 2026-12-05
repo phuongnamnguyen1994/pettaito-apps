@@ -293,7 +293,8 @@ function setupIpc() {
   ipcMain.handle("pt:open-web-tool", (_e, key, url) => {
     key = String(key || "");
     // Topaz là app con riêng -> nhờ app chính mở; Canva / Dreamina mở ngay trong app con này
-    if (ROLES[key] && key !== role) {
+    // app con Artifact không có cửa sổ web công cụ riêng (chưa đăng nhập Canva): nhờ app chính mở
+    if ((ROLES[key] && key !== role) || role === "artifact") {
       hub?.({ t: "web-tool", key, url: url ? String(url) : undefined });
       return !!hub;
     }
@@ -305,7 +306,8 @@ function setupIpc() {
     if (!webTools.TOOLS[key]) return false;
     const paths = webTools.writeTemp(files);
     url = url ? String(url) : undefined;
-    if (ROLES[key] && key !== role) {
+    // app con Artifact (xuất file vào Canva): nhờ app chính mở Canva, nơi đã đăng nhập sẵn
+    if ((ROLES[key] && key !== role) || role === "artifact") {
       hub?.({ t: "web-tool", key, url, files: paths });
       return !!hub;
     }

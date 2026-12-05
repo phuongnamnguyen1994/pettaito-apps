@@ -31,6 +31,8 @@ contextBridge.exposeInMainWorld("ptNative", {
   openWebTool: (key, url) => ipcRenderer.invoke("pt:open-web-tool", key, url),
   /** gửi ảnh sang Topaz Web / Canva: mở web đó và đặt sẵn ảnh vào trang; files = [{ name, bytes }] */
   sendToWebTool: (key, files, url, opt) => ipcRenderer.invoke("pt:web-tool-send", key, files, url, opt),
+  // bản này gửi được cả file PowerPoint / PDF vào Canva (xuất artifact)
+  webToolDocs: true,
   /** lưu file vào thư mục trên máy, tạo được thư mục con (trình duyệt không làm được) */
   /** ảnh trong bộ nhớ tạm của máy (copy từ Photoshop…) dạng PNG: { bytes, width, height } hoặc null */
   readClipboardImage: () => ipcRenderer.invoke("pt:clipboard-image"),
