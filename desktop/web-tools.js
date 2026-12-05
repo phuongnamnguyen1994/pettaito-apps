@@ -95,7 +95,7 @@ function popupOpts(key) {
 const SEND_DIR = path.join(os.tmpdir(), "pettaito-webtool");
 const IMG = /\.(png|jpe?g|webp|tiff?)$/i;
 // file thiết kế gửi vào Canva (xuất artifact ra PowerPoint / PDF trên pettaito.com): Canva tự mở thành thiết kế sửa được
-const DOC = /\.(pptx|pdf)$/i;
+const DOC = /\.(pptx|pdf|ai)$/i;
 const SENDABLE = (n) => IMG.test(n) || DOC.test(n);
 
 /** ghi ảnh ra file tạm, trả về danh sách đường dẫn (tự xoá sau 15 phút) */
@@ -118,6 +118,8 @@ const tempOk = (p) => typeof p === "string" && path.resolve(p).startsWith(SEND_D
 function mimeOf(p) {
   if (/\.pptx$/i.test(p)) return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
   if (/\.pdf$/i.test(p)) return "application/pdf";
+  // file .ai xuất từ artifact là PDF vector (Illustrator đọc được), Canva nhận như file Illustrator
+  if (/\.ai$/i.test(p)) return "application/postscript";
   return /\.png$/i.test(p) ? "image/png" : /\.webp$/i.test(p) ? "image/webp" : /\.tiff?$/i.test(p) ? "image/tiff" : "image/jpeg";
 }
 // chạy trong trang web công cụ: đặt ảnh vào ô chọn file của trang (như người dùng tự chọn file).
@@ -152,7 +154,7 @@ const INJECT = `(async (F, TEXT) => {
   if (!files.length) return (await typeText()) ? 'text' : 'none';
   // file PowerPoint / PDF: chỉ đưa vào ô nhận mọi loại file (vd ô Tải lên ở trang chủ Canva), không đưa vào ô chỉ nhận ảnh
   const doc = files.some((f) => !/^image\\//.test(f.type));
-  const okInp = (x) => x && x.type === 'file' && !x.disabled && (!x.accept || (doc ? /\\*\\/\\*|presentation|pptx|pdf/i : /image|png|jpe?g|\\*/i).test(x.accept));
+  const okInp = (x) => x && x.type === 'file' && !x.disabled && (!x.accept || (doc ? /\\*\\/\\*|presentation|pptx|pdf|postscript|illustrator|\\.ai/i : /image|png|jpe?g|\\*/i).test(x.accept));
   const fill = (inp) => {
     inp.files = pack(inp.multiple ? files : files.slice(0, 1)).files;
     inp.dispatchEvent(new Event('input', { bubbles: true }));
