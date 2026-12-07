@@ -3,7 +3,7 @@
 // - Mỗi web một "ngăn" đăng nhập riêng (persist:web-<tên>): đăng nhập 1 lần là nhớ, không lẫn với pettaito.com.
 // - Chỉ mở các web trong danh sách TOOLS (trang không tự mở web lạ được).
 // - Cửa sổ bật lên để đăng nhập (Google, TikTok…) mở ngay trong cùng ngăn, xong tự đóng.
-const { BrowserWindow, screen, shell, session } = require("electron");
+const { app, BrowserWindow, screen, shell, session } = require("electron");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -39,6 +39,47 @@ const isLogin = (url) => {
     return false;
   }
 };
+
+/* ---------- nhớ trang Canvas Dreamina đang dùng: bấm Dreamina lần sau mở thẳng Canvas đó (Nam muốn mặc định là Canvas) ---------- */
+const LAST_PAGE = { dreamina: /\/canvas/i };
+const lastFile = () => path.join(app.getPath("userData"), "web-last-page.json");
+function readLast() {
+  try {
+    return JSON.parse(fs.readFileSync(lastFile(), "utf8")) || {};
+  } catch {
+    return {};
+  }
+}
+function saveLast(key, url) {
+  const all = readLast();
+  if (all[key] === url) return;
+  all[key] = url;
+  try {
+    fs.writeFileSync(lastFile(), JSON.stringify(all));
+  } catch {}
+}
+/** theo dõi cửa sổ: vào trang Canvas thì nhớ lại địa chỉ */
+function watchLast(key, v) {
+  const rx = LAST_PAGE[key];
+  if (!rx) return;
+  const tool = TOOLS[key];
+  const seen = (u) => {
+    if (u && rx.test(u) && hostOk(tool, u) && !isLogin(u)) saveLast(key, u);
+  };
+  v.webContents.on("did-navigate", (_e, u) => seen(u));
+  v.webContents.on("did-navigate-in-page", (_e, u, isMain) => {
+    if (isMain) seen(u);
+  });
+}
+/** trang mặc định (trang chủ) thì đổi sang trang Canvas đã nhớ */
+const isHome = (tool, url) => !url || url.replace(/[?#].*$/, "").replace(/\/+$/, "") === tool.home.replace(/\/+$/, "");
+function startUrl(key, tool, url) {
+  if (LAST_PAGE[key] && isHome(tool, url)) {
+    const last = readLast()[key];
+    if (last && hostOk(tool, last)) return last;
+  }
+  return url && hostOk(tool, url) ? url : tool.home;
+}
 
 const wins = new Map(); // tên -> cửa sổ
 let iconPath = null;
@@ -232,11 +273,12 @@ function deliver(v, key, paths, text) {
 function open(key, url, files, text) {
   const tool = TOOLS[key];
   if (!tool) return false;
-  const target = url && hostOk(tool, url) ? url : tool.home;
+  const target = startUrl(key, tool, url);
   const had = wins.get(key);
   if (had && !had.isDestroyed()) {
     if (had.isMinimized()) had.restore();
-    if (url && hostOk(tool, url)) had.loadURL(target);
+    // cửa sổ đang mở: bấm nút mở trang chủ thì giữ nguyên trang đang làm (vd Canvas), chỉ đưa lên trước
+    if (url && hostOk(tool, url) && !(LAST_PAGE[key] && isHome(tool, url))) had.loadURL(target);
     had.show();
     had.focus();
     deliver(had, key, files, text);
@@ -261,6 +303,7 @@ function open(key, url, files, text) {
   });
   wins.set(key, v);
   v.on("closed", () => wins.delete(key));
+  watchLast(key, v);
   const wa = WIN_APP[key];
   if (process.platform === "win32" && wa) {
     const ic = path.join(__dirname, "assets", wa.icon);
