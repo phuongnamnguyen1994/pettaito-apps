@@ -69,7 +69,7 @@ function setup(ses) {
     const id = String(++seq);
     const file = uniquePath(app.getPath("downloads"), item.getFilename());
     item.setSavePath(file);
-    const d = { item, path: file, state: "progressing", wc };
+    const d = { item, path: file, state: "progressing", wc, key: keyFromUrl(item.getURLChain?.()[0] || item.getURL()) };
     items.set(id, d);
     send(id);
     let last = 0;
@@ -85,6 +85,7 @@ function setup(ses) {
       send(id);
       if (state !== "completed") return;
       prepIcon(id, file); // làm sẵn ảnh thu nhỏ để kéo file ra ngoài
+      if (d.key) remember(d.key, file);
       if (process.platform === "darwin") app.dock?.downloadFinished(file); // icon Tải về trên Dock nhảy lên
       if (!pageShows(wc)) notifyDone(d);
     });
@@ -125,6 +126,142 @@ ipcMain.on("pt:download-drag", (e, id) => {
   if (!d || d.state !== "completed" || !fs.existsSync(d.path)) return;
   const icon = dragIcons.get(String(id)) || nativeImage.createFromPath(path.join(__dirname, "assets", "icon.png")).resize({ width: 64, height: 64 });
   e.sender.startDrag({ file: d.path, icon });
+});
+
+// ===== File trong chat đã tải về máy (kiểu Viber) =====
+// Nhớ "file đính kèm <key> đã tải về đường dẫn nào" (lưu trong thư mục dữ liệu của app), để thẻ file trong chat
+// hiện ảnh xem trước lấy thẳng từ file trên máy và bấm vào là mở file. Xoá / dời file khỏi máy thì quên.
+const INDEX_MAX = 3000;
+let index = null; // key -> đường dẫn
+const indexFile = () => path.join(app.getPath("userData"), "chat-downloads.json");
+function loadIndex() {
+  if (index) return index;
+  try {
+    index = new Map(Object.entries(JSON.parse(fs.readFileSync(indexFile(), "utf8"))));
+  } catch {
+    index = new Map();
+  }
+  return index;
+}
+let saveTimer = null;
+function saveIndex() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try {
+      fs.writeFileSync(indexFile(), JSON.stringify(Object.fromEntries(loadIndex())));
+    } catch {}
+  }, 500);
+}
+/** link tải trong chat: /api/files/<key>?download=1 -> key */
+function keyFromUrl(u) {
+  try {
+    const url = new URL(u);
+    if (!/(^|\.)pettaito\.com$|^localhost$/.test(url.hostname)) return null;
+    const m = url.pathname.match(/^\/api\/files\/(.+)$/);
+    return m ? m[1].split("/").map(decodeURIComponent).join("/") : null;
+  } catch {
+    return null;
+  }
+}
+function remember(key, file) {
+  const idx = loadIndex();
+  idx.delete(key); // đưa lên cuối = mới nhất
+  idx.set(key, file);
+  while (idx.size > INDEX_MAX) idx.delete(idx.keys().next().value);
+  saveIndex();
+  for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("pt:local-file", { key });
+}
+function sameSize(p, size) {
+  try {
+    const st = fs.statSync(p);
+    return st.isFile() && (!size || st.size === size);
+  } catch {
+    return false;
+  }
+}
+/** đường dẫn file trên máy của một file đính kèm; file tải trước khi có tính năng này: tìm cùng tên + cùng dung lượng trong Tải về */
+function localPath(f) {
+  const idx = loadIndex();
+  const known = idx.get(f.key);
+  if (known) {
+    if (sameSize(known, 0)) return known;
+    idx.delete(f.key);
+    saveIndex();
+  }
+  if (!f.name || !f.size) return null;
+  const dir = app.getPath("downloads");
+  const safe = String(f.name).replace(/[\/\\:*?"<>|]/g, "_");
+  const ext = path.extname(safe);
+  const base = safe.slice(0, safe.length - ext.length);
+  for (let i = 0; i <= 3; i++) {
+    const p = path.join(dir, i ? `${base} (${i})${ext}` : safe);
+    if (sameSize(p, f.size)) {
+      remember(f.key, p);
+      return p;
+    }
+  }
+  return null;
+}
+// ảnh xem trước (data URL) theo đường dẫn + giờ sửa; macOS tạo được cả PSD / PDF / AI (giống Finder)
+const thumbs = new Map();
+async function thumbOf(p) {
+  let mt = 0;
+  try {
+    mt = fs.statSync(p).mtimeMs;
+  } catch {
+    return null;
+  }
+  const ck = p + "|" + mt;
+  if (thumbs.has(ck)) return thumbs.get(ck);
+  let img = null;
+  try {
+    if (nativeImage.createThumbnailFromPath) img = await nativeImage.createThumbnailFromPath(p, { width: 640, height: 640 });
+  } catch {}
+  if (!img || img.isEmpty()) {
+    try {
+      img = nativeImage.createFromPath(p);
+      if (!img.isEmpty()) {
+        const s = img.getSize();
+        if (s.width > 640 || s.height > 640) img = img.resize(s.width >= s.height ? { width: 640 } : { height: 640 });
+      }
+    } catch {}
+  }
+  let url = null;
+  if (img && !img.isEmpty()) {
+    // PNG / WebP / GIF có thể trong suốt -> giữ PNG; còn lại JPEG cho nhẹ
+    url = /\.(png|webp|gif|psd|tiff?)$/i.test(p) ? img.toDataURL() : "data:image/jpeg;base64," + img.toJPEG(82).toString("base64");
+  }
+  if (thumbs.size > 300) thumbs.delete(thumbs.keys().next().value);
+  thumbs.set(ck, url);
+  return url;
+}
+ipcMain.handle("pt:local-files", async (_e, list) => {
+  const out = {};
+  for (const f of Array.isArray(list) ? list.slice(0, 200) : []) {
+    if (!f || typeof f.key !== "string") continue;
+    const p = localPath(f);
+    if (!p) continue;
+    out[f.key] = { name: path.basename(p), thumb: f.thumb === false ? null : await thumbOf(p) };
+  }
+  return out;
+});
+ipcMain.on("pt:local-open", (_e, key) => {
+  const p = loadIndex().get(String(key));
+  if (p && sameSize(p, 0)) shell.openPath(p);
+});
+ipcMain.on("pt:local-show", (_e, key) => {
+  const p = loadIndex().get(String(key));
+  if (p && sameSize(p, 0)) shell.showItemInFolder(p);
+});
+ipcMain.on("pt:local-drag", (e, key) => {
+  const p = loadIndex().get(String(key));
+  if (!p || !sameSize(p, 0)) return;
+  let icon = null;
+  try {
+    const t = [...thumbs.entries()].find(([k]) => k.startsWith(p + "|"))?.[1];
+    if (t) icon = nativeImage.createFromDataURL(t).resize({ width: 96 });
+  } catch {}
+  e.sender.startDrag({ file: p, icon: icon || nativeImage.createFromPath(path.join(__dirname, "assets", "icon.png")).resize({ width: 64, height: 64 }) });
 });
 
 module.exports = { setup, openingFolder };
