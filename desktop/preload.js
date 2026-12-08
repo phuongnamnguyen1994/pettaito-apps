@@ -82,6 +82,17 @@ contextBridge.exposeInMainWorld("ptNative", {
   cancelDownload: (id) => ipcRenderer.send("pt:download-cancel", id),
   /** kéo file đã tải từ ô "Tải về gần đây" ra Finder / màn hình / app khác */
   dragDownload: (id) => ipcRenderer.send("pt:download-drag", id),
+  /** file trong chat đã tải về máy (kiểu Viber): list = [{ key, name, size, thumb? }] -> { key: { name, thumb } } */
+  localFiles: (list) => ipcRenderer.invoke("pt:local-files", list),
+  openLocal: (key) => ipcRenderer.send("pt:local-open", key),
+  showLocal: (key) => ipcRenderer.send("pt:local-show", key),
+  dragLocal: (key) => ipcRenderer.send("pt:local-drag", key),
+  /** một file đính kèm vừa tải xong: { key } */
+  onLocalFile: (cb) => {
+    const f = (_e, d) => cb(d);
+    ipcRenderer.on("pt:local-file", f);
+    return () => ipcRenderer.removeListener("pt:local-file", f);
+  },
   onClaudePanel: (cb) => {
     const f = (_e, s) => cb(s);
     ipcRenderer.on("pt:claude-panel", f);
