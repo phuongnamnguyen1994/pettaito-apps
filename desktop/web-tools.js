@@ -1,4 +1,4 @@
-// Cửa sổ riêng cho web công cụ bên ngoài (Dreamina, Canva…) mở từ app "AI ClickOn" trên pettaito.com.
+// Cửa sổ riêng cho web công cụ bên ngoài (Dreamina, Google Flow, Canva…) mở từ app "AI ClickOn" trên pettaito.com.
 // - Mỗi web một cửa sổ, mở lại thì chỉ đưa cửa sổ đó lên trước.
 // - Mỗi web một "ngăn" đăng nhập riêng (persist:web-<tên>): đăng nhập 1 lần là nhớ, không lẫn với pettaito.com.
 // - Chỉ mở các web trong danh sách TOOLS (trang không tự mở web lạ được).
@@ -12,7 +12,11 @@ const TOOLS = {
   dreamina: { title: "Dreamina", home: "https://dreamina.capcut.com/ai-tool/home", hosts: ["capcut.com", "capcutapi.com", "dreamina.com", "bytedance.com", "byteoversea.com", "tiktok.com", "google.com", "facebook.com", "apple.com"] },
   topaz: { title: "Topaz", home: "https://app.topazlabs.com/", hosts: ["topazlabs.com", "auth0.com", "google.com", "apple.com", "microsoft.com", "live.com"] },
   canva: { title: "Canva", home: "https://www.canva.com/", hosts: ["canva.com", "google.com", "facebook.com", "apple.com", "microsoft.com", "live.com"] },
+  // Google Flow (tạo ảnh / video của Google): dùng như Dreamina, đăng nhập bằng tài khoản Google
+  flow: { title: "Google Flow", home: "https://flow.google.com/", hosts: ["flow.google.com", "labs.google", "google.com", "googleusercontent.com", "gstatic.com", "googleapis.com"] },
 };
+// trang làm việc của web công cụ nằm trên tên miền đăng nhập (flow.google.com thuộc google.com): không coi là trang đăng nhập
+const WORK_HOSTS = ["flow.google.com", "labs.google"];
 // giả làm Chrome thường để web không chặn "trình duyệt không hỗ trợ" (nhất là đăng nhập Google)
 const chromeUA = () => {
   const v = process.versions.chrome || "140.0.0.0";
@@ -33,6 +37,7 @@ const LOGIN_HOSTS = ["google.com", "facebook.com", "apple.com", "tiktok.com", "a
 const isLogin = (url) => {
   try {
     const x = new URL(url);
+    if (WORK_HOSTS.some((d) => x.hostname === d || x.hostname.endsWith("." + d))) return false;
     if (LOGIN_HOSTS.some((d) => x.hostname === d || x.hostname.endsWith("." + d))) return true;
     return /(^|[./_-])(login|signin|sign-in|oauth|passport|sso|auth)([./_?-]|$)/i.test(x.hostname + x.pathname);
   } catch {
@@ -41,7 +46,7 @@ const isLogin = (url) => {
 };
 
 /* ---------- nhớ trang Canvas Dreamina đang dùng: bấm Dreamina lần sau mở thẳng Canvas đó (Nam muốn mặc định là Canvas) ---------- */
-const LAST_PAGE = { dreamina: /\/canvas/i };
+const LAST_PAGE = { dreamina: /\/canvas/i, flow: /\/project\//i };
 const lastFile = () => path.join(app.getPath("userData"), "web-last-page.json");
 function readLast() {
   try {
@@ -107,8 +112,8 @@ function sessionFor(key) {
         if (state !== "completed") return;
         const file = item.getSavePath();
         const name = path.basename(file || item.getFilename());
-        // Dreamina còn tạo video: mp4 cũng đưa về canvas AI ClickOn
-        if (!(key === "dreamina" ? /\.(png|jpe?g|webp|mp4)$/i : /\.(png|jpe?g|webp|tiff?)$/i).test(name)) return;
+        // Dreamina / Google Flow còn tạo video: mp4 cũng đưa về canvas AI ClickOn
+        if (!(key === "dreamina" || key === "flow" ? /\.(png|jpe?g|webp|mp4)$/i : /\.(png|jpe?g|webp|tiff?)$/i).test(name)) return;
         if (relay) relay({ tool: key, name, file });
         fs.readFile(file, (err, buf) => {
           if (err || !buf || buf.length > 300 * 1024 * 1024) return;
