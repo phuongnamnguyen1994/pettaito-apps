@@ -72,6 +72,8 @@ function connectHub() {
         let chain = Promise.resolve(); // xử lý lần lượt: nạp xong cookie rồi mới mở trang
         hub = lineStream(sock, (m) => (chain = chain.then(() => onHubMsg(m, cookiesIn)).catch(() => {})));
         hub({ t: "hi", role });
+        // báo app chính cửa sổ nào anh đang dùng: bấm icon thanh menu sẽ mở lại đúng cửa sổ này
+        app.on("browser-window-focus", () => hub?.({ t: "focused" }));
         // chờ cookie đăng nhập tối đa 4 giây rồi mở trang
         Promise.race([ready, new Promise((r) => setTimeout(r, 4000))]).then(() => resolve(true));
       });

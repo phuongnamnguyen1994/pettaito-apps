@@ -66,6 +66,29 @@ function icon(file) {
   return nativeImage.createFromPath(path.join(__dirname, "assets", file));
 }
 
+// cửa sổ anh dùng gần nhất: "main" (chat) hoặc khoá app riêng (vanphong, aiclickon…).
+// Bấm icon thanh menu / "Mở ClickOn" thì mở lại đúng cửa sổ đó, không nhảy về chat.
+let lastApp = "main";
+function showLast() {
+  const k = lastApp;
+  if (k !== "main") {
+    const had = appWins.get(k);
+    if (had && !had.isDestroyed()) {
+      updater.checkNow(variant.name);
+      if (had.isMinimized()) had.restore();
+      had.show();
+      had.focus();
+      return;
+    }
+    if (subHub.running(k) && subHub.open(k, null)) {
+      updater.checkNow(variant.name);
+      return;
+    }
+    lastApp = "main";
+  }
+  show();
+}
+
 function show() {
   updater.checkNow(variant.name);
   if (!win) return createWindow();
@@ -131,6 +154,7 @@ function createWindow() {
   });
 
   // đóng cửa sổ = ẩn xuống nền (vẫn nhận tin); thoát hẳn bằng menu / Cmd+Q
+  win.on("focus", () => (lastApp = "main"));
   win.on("close", (e) => {
     if (quitting) return;
     e.preventDefault();
@@ -371,7 +395,12 @@ function openAppWindow(key, url) {
     },
   });
   appWins.set(key, v);
-  v.on("closed", () => appWins.delete(key));
+  lastApp = key;
+  v.on("focus", () => (lastApp = key));
+  v.on("closed", () => {
+    appWins.delete(key);
+    if (lastApp === key) lastApp = "main";
+  });
   // Windows: nút riêng dưới thanh taskbar, không gộp chung với cửa sổ chat
   if (process.platform === "win32" && cfg.winAppId) {
     v.setAppDetails({ appId: cfg.winAppId });
@@ -428,7 +457,7 @@ function buildTray() {
   tray = new Tray(img);
   tray.setToolTip(variant.name);
   refreshTrayMenu();
-  tray.on("click", show);
+  tray.on("click", showLast);
 }
 
 function refreshTrayMenu() {
@@ -437,7 +466,7 @@ function refreshTrayMenu() {
   const dl = updater.downloading();
   const menu = () =>
     Menu.buildFromTemplate([
-      { label: `Mở ${variant.name}`, click: show },
+      { label: `Mở ${variant.name}`, click: showLast },
       ...focus.menuItems(),
       { type: "separator" },
       { label: "Pettaito thu nhỏ (luôn nổi)", accelerator: "CommandOrControl+Shift+Space", click: toggleMini },
@@ -620,7 +649,16 @@ app.whenReady().then(() => {
   );
   setupSession();
   webTools.setup({ icon: icon("icon.png"), setupDownloads: (ses) => downloads.setup(ses) });
-  subHub.start(variant.name, { openMain, openViewer, openAppWindow: (k, u) => openAppWindow(String(k || ""), String(u || "")), openWebTool: (k, u, f) => openWebTool(String(k || ""), u ? String(u) : undefined, Array.isArray(f) ? f : undefined) });
+  subHub.start(variant.name, {
+    openMain,
+    openViewer,
+    openAppWindow: (k, u) => openAppWindow(String(k || ""), String(u || "")),
+    openWebTool: (k, u, f) => openWebTool(String(k || ""), u ? String(u) : undefined, Array.isArray(f) ? f : undefined),
+    onFocus: (role) => (lastApp = role),
+    onGone: (role) => {
+      if (lastApp === role) lastApp = "main";
+    },
+  });
   createWindow();
   buildTray();
   focus.init(() => {

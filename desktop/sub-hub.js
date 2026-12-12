@@ -85,14 +85,18 @@ function onPeer(sock) {
     else if (m.t === "open-app") handlers.openAppWindow?.(m.key, m.url);
     else if (m.t === "web-tool") handlers.openWebTool?.(m.key, m.url, m.files);
     else if (m.t === "download") relayDownload(role, m);
+    else if (m.t === "focused") handlers.onFocus?.(role);
   });
   sock.on("error", () => {});
   sock.on("close", () => {
-    if (role && peers.get(role) === send) peers.delete(role);
+    if (role && peers.get(role) === send) {
+      peers.delete(role);
+      handlers.onGone?.(role);
+    }
   });
 }
 
-/** khởi động ổ cắm nội bộ; h = { openMain, openViewer, openAppWindow, openWebTool } của app chính */
+/** khởi động ổ cắm nội bộ; h = { openMain, openViewer, openAppWindow, openWebTool, onFocus, onGone } của app chính */
 function start(hubName, h) {
   handlers = h || {};
   if (process.platform !== "darwin" || !app.isPackaged) return;
@@ -119,4 +123,9 @@ function quitAll() {
   for (const send of peers.values()) send({ t: "quit" });
 }
 
-module.exports = { start, has, open, quitAll };
+/** app con này đang chạy (đã kết nối) */
+function running(role) {
+  return peers.has(role);
+}
+
+module.exports = { start, has, open, quitAll, running };
