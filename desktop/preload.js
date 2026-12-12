@@ -41,6 +41,8 @@ contextBridge.exposeInMainWorld("ptNative", {
   pickFolder: (start) => ipcRenderer.invoke("pt:folder-pick", start),
   saveToFolder: (dir, sub, name, bytes) => ipcRenderer.invoke("pt:folder-save", dir, sub, name, bytes),
   openFolder: (dir, sub) => ipcRenderer.invoke("pt:folder-open", dir, sub),
+  /** mở Finder chọn đúng file theo đường dẫn trên máy (Văn Phòng ClickOn); "file" | "folder" | "gan-nhat" | "khac-may" | false */
+  revealFile: (p) => ipcRenderer.invoke("pt:reveal-file", p),
   /** ảnh vừa tải xong trong cửa sổ Canva / Topaz Web: { tool, name, bytes } */
   onWebToolDownload: (cb) => {
     const f = (_e, d) => cb(d);
