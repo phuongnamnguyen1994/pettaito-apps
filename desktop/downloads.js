@@ -7,6 +7,8 @@ const path = require("path");
 const fs = require("fs");
 
 const items = new Map(); // id -> { item, path, name, wc }
+// Tải thẳng từ kho R2 (trang xin link ký sẵn rồi nhờ app tải): link R2 -> key file trong chat, để vẫn nhớ "file đã tải về máy"
+const pendingKeys = new Map(); // url -> key
 const uiReady = new Set(); // webContents id của các trang đã có ô thông báo tải file
 let seq = 0;
 
@@ -69,7 +71,7 @@ function setup(ses) {
     const id = String(++seq);
     const file = uniquePath(app.getPath("downloads"), item.getFilename());
     item.setSavePath(file);
-    const d = { item, path: file, state: "progressing", wc, key: keyFromUrl(item.getURLChain?.()[0] || item.getURL()) };
+    const d = { item, path: file, state: "progressing", wc, key: keyOf(item) };
     items.set(id, d);
     send(id);
     let last = 0;
@@ -91,6 +93,35 @@ function setup(ses) {
     });
   });
 }
+
+/** key file chat của 1 lượt tải: link pettaito.com/api/files/<key> hoặc link R2 trang đã báo trước */
+function keyOf(item) {
+  const chain = item.getURLChain?.() || [item.getURL()];
+  for (const u of chain) {
+    const k = keyFromUrl(u) || pendingKeys.get(u);
+    if (k) {
+      pendingKeys.delete(u);
+      return k;
+    }
+  }
+  return null;
+}
+
+// Trang nhờ app tải 1 link (link R2 ký sẵn): tải thẳng từ kho, không đi vòng qua máy chủ web (nhanh hơn nhiều).
+// Chỉ nhận link của kho R2 / pettaito.com.
+ipcMain.on("pt:download-from", (e, { url, key } = {}) => {
+  let host = "";
+  try {
+    const u = new URL(String(url));
+    if (u.protocol === "https:") host = u.hostname;
+  } catch {}
+  if (!/\.r2\.cloudflarestorage\.com$|(^|\.)pettaito\.com$/.test(host)) return;
+  if (typeof key === "string" && key) {
+    if (pendingKeys.size > 200) pendingKeys.clear();
+    pendingKeys.set(String(url), key);
+  }
+  e.sender.downloadURL(String(url));
+});
 
 ipcMain.on("pt:download-ui", (e) => {
   const wc = e.sender;

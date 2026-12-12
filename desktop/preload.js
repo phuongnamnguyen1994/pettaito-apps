@@ -77,6 +77,8 @@ contextBridge.exposeInMainWorld("ptNative", {
     ipcRenderer.send("pt:download-ui");
     return () => ipcRenderer.removeListener("pt:download", f);
   },
+  /** tải 1 link (link R2 ký sẵn) thẳng về thư mục Tải về; key = file trong chat (để nhớ file đã tải về máy) */
+  downloadFrom: (url, key) => ipcRenderer.send("pt:download-from", { url, key }),
   openDownload: (id) => ipcRenderer.send("pt:download-open", id),
   showDownload: (id) => ipcRenderer.send("pt:download-show", id),
   cancelDownload: (id) => ipcRenderer.send("pt:download-cancel", id),
