@@ -98,6 +98,27 @@ function setup() {
     await fs.promises.writeFile(f, Buffer.from(bytes));
     return f;
   });
+  // Văn Phòng ClickOn: Claude báo "File trên Mac: /Users/…/anh.png" -> bấm link mở Finder chọn đúng file.
+  // Chỉ chọn file trong Finder (không mở / chạy file), chỉ trong thư mục nhà của máy này.
+  // File không có trên máy này (vd lưu ở Mac mini khác) thì mở thư mục gần nhất còn tồn tại.
+  ipcMain.handle("pt:reveal-file", (e, p) => {
+    if (!fromSite(e) || typeof p !== "string" || p.length > 1024) return false;
+    const home = app.getPath("home");
+    let f = p.trim().replace(/^~(?=\/|$)/, home);
+    if (!path.isAbsolute(f)) return false;
+    f = path.resolve(f);
+    if (f !== home && !f.startsWith(home + path.sep)) return "khac-may";
+    try {
+      if (fs.existsSync(f) && fs.statSync(f).isFile()) {
+        shell.showItemInFolder(f);
+        return "file";
+      }
+    } catch (err) {}
+    let d = f;
+    while (d.startsWith(home) && d !== home && !(fs.existsSync(d) && fs.statSync(d).isDirectory())) d = path.dirname(d);
+    shell.openPath(d);
+    return d === f ? "folder" : "gan-nhat";
+  });
   ipcMain.handle("pt:folder-open", (e, dir, sub) => {
     if (!fromSite(e) || !okDir(dir)) return false;
     const d = path.join(path.resolve(dir), cleanPart(sub, 80));
