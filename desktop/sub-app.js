@@ -1,5 +1,5 @@
 // Phía app con (AI ClickOn / Topaz Web) có icon riêng dưới Dock — xem sub-roles.js.
-// App con chỉ mở 1 việc: AI ClickOn = trang /aiclickon/ (+ cửa sổ Canva, Dreamina mở từ đó); Topaz Web = web Topaz;
+// App con chỉ mở 1 việc: AI ClickOn = trang /aiclickon/ (+ cửa sổ Canva, Dreamina mở từ đó); Văn Phòng = trang /van-phong/; Topaz Web = web Topaz;
 // Artifact = các trang artifact (/team/artifact/<mã>), mỗi trang 1 cửa sổ.
 // Đăng nhập pettaito.com lấy từ app chính (cookie), không phải đăng nhập lại. Đóng hết cửa sổ = thoát app con.
 const { app, BrowserWindow, Menu, shell, session, ipcMain, Notification, screen, nativeImage } = require("electron");
@@ -30,7 +30,7 @@ function migrateOnce() {
   const mark = path.join(dst, ".copied-from-hub");
   if (fs.existsSync(mark)) return;
   const src = path.join(app.getPath("appData"), variant.hubName, "Partitions");
-  const parts = role === "artifact" ? { pettaito: ["Local Storage"] } : role === "aiclickon" ? { pettaito: ["Local Storage", "IndexedDB"], "web-canva": ["Local Storage", "Cookies"], "web-dreamina": ["Local Storage", "Cookies"] } : { [`web-${R.tool}`]: ["Local Storage", "Cookies"] };
+  const parts = role === "artifact" || role === "vanphong" ? { pettaito: ["Local Storage"] } : role === "aiclickon" ? { pettaito: ["Local Storage", "IndexedDB"], "web-canva": ["Local Storage", "Cookies"], "web-dreamina": ["Local Storage", "Cookies"] } : { [`web-${R.tool}`]: ["Local Storage", "Cookies"] };
   for (const [part, items] of Object.entries(parts)) {
     for (const it of items) {
       const from = path.join(src, part, it);
@@ -122,20 +122,25 @@ function localDownload(d) {
 // ---------------------------------------------------------------- cửa sổ
 function openHere(url, files) {
   if (app.isReady()) app.focus({ steal: true }); // bấm từ app chính -> đưa app con lên trước
-  if (role === "aiclickon") return openAiClickOn(url);
+  if (PAGES[role]) return openPage(url);
   if (role === "artifact") return openArtifact(url);
   webTools.open(R.tool, url || undefined, Array.isArray(files) ? files : undefined);
 }
 
-function openAiClickOn(url) {
-  const prefix = `${SITE}/aiclickon/`;
+// App con mở 1 trang web của pettaito.com (AI ClickOn, Văn Phòng ClickOn): nhớ trang đang mở, mở lại thì đưa cửa sổ lên
+const PAGES = {
+  aiclickon: { prefix: `${SITE}/aiclickon/`, home: "canvas.html" },
+  vanphong: { prefix: `${SITE}/van-phong/`, home: "index.html" },
+};
+function openPage(url) {
+  const { prefix, home } = PAGES[role];
   url = String(url || "");
   if (url.startsWith("/")) url = SITE + url;
   if (!url.startsWith(prefix)) {
     try {
       url = fs.readFileSync(lastUrlFile(), "utf8").trim();
     } catch {}
-    if (!url.startsWith(prefix)) url = `${prefix}canvas.html`;
+    if (!url.startsWith(prefix)) url = prefix + home;
   } else {
     try {
       fs.writeFileSync(lastUrlFile(), url);
@@ -169,6 +174,7 @@ function openAiClickOn(url) {
   v.webContents.setWindowOpenHandler(({ url: u }) => {
     if (u.startsWith(prefix) || u.startsWith(`${SITE}/api/files/`)) return { action: "allow" };
     if (u.startsWith(`${SITE}/xem?`)) hub?.({ t: "open-viewer", url: u });
+    else if (otherPage(u)) hub?.({ t: "open-app", key: otherPage(u), url: u });
     else if (u.startsWith(SITE)) hub?.({ t: "open-main", url: u });
     else shell.openExternal(u);
     return { action: "deny" };
@@ -176,9 +182,15 @@ function openAiClickOn(url) {
   v.webContents.on("will-navigate", (e, u) => {
     if (u.startsWith(prefix)) return;
     e.preventDefault();
-    if (u.startsWith(SITE)) hub?.({ t: "open-main", url: u });
+    if (otherPage(u)) hub?.({ t: "open-app", key: otherPage(u), url: u });
+    else if (u.startsWith(SITE)) hub?.({ t: "open-main", url: u });
     else shell.openExternal(u);
   });
+}
+
+/** link tới trang của app con khác (vd Văn Phòng bấm "Canvas ↗" -> AI ClickOn) */
+function otherPage(u) {
+  return Object.keys(PAGES).find((k) => k !== role && String(u).startsWith(PAGES[k].prefix)) || null;
 }
 
 // ---------------------------------------------------------------- Artifact: mỗi trang 1 cửa sổ

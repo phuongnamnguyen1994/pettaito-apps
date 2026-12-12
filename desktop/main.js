@@ -327,7 +327,10 @@ function openArtifact(url) {
 // ---------------------------------------------------------------- Cửa sổ app riêng (AI ClickOn…)
 // App lớn trong pettaito.com (đường dẫn nằm trong APP_WINDOWS) mở ở cửa sổ rời, tách khỏi cửa sổ chat:
 // kéo sang màn hình khác, phóng to, đóng riêng. Mở lại thì chỉ đưa cửa sổ đang có lên trước.
-const APP_WINDOWS = { aiclickon: { prefix: `${SITE}/aiclickon/`, title: "AI ClickOn", winAppId: "com.pettaito.clickon.ai" } };
+const APP_WINDOWS = {
+  aiclickon: { prefix: `${SITE}/aiclickon/`, title: "AI ClickOn", winAppId: "com.pettaito.clickon.ai" },
+  vanphong: { prefix: `${SITE}/van-phong/`, title: "Văn Phòng ClickOn", winAppId: "com.pettaito.clickon.vanphong" },
+};
 const appWins = new Map(); // khoá app -> cửa sổ
 function appKeyOf(url) {
   return Object.keys(APP_WINDOWS).find((k) => String(url || "").startsWith(APP_WINDOWS[k].prefix)) || null;
@@ -380,6 +383,7 @@ function openAppWindow(key, url) {
     if (u.startsWith(`${SITE}/xem?`)) openViewer(u);
     else if (isArtifact(u)) openArtifact(u);
     else if (u.startsWith(cfg.prefix) || u.startsWith(`${SITE}/api/files/`)) return { action: "allow" };
+    else if (appKeyOf(u)) openAppWindow(appKeyOf(u), u);
     else if (u.startsWith(SITE)) openMain(u);
     else shell.openExternal(u);
     return { action: "deny" };
