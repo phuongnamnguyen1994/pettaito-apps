@@ -14,7 +14,9 @@ const SITE = "https://pettaito.com";
 const role = variant.role;
 const R = ROLES[role];
 const SELFTEST = process.env.PT_SELFTEST === "1";
-const HUBTEST = process.env.PT_HUBTEST === "1"; // kiểm tra lúc đóng gói: nối được app chính + nhận đăng nhập
+const HUBTEST = process.env.PT_HUBTEST === "1";
+const BG = process.argv.includes("--pt-bg"); // app chính mở nền (Topaz Web tự upscale ẩn)
+const HIDDEN = require("./hidden-wc"); // kiểm tra lúc đóng gói: nối được app chính + nhận đăng nhập
 let gotCookies = false;
 let hub = null; // send() tới app chính
 let mainWin = null;
@@ -123,6 +125,7 @@ function localDownload(d) {
 
 // ---------------------------------------------------------------- cửa sổ
 function openHere(url, files) {
+  if (role === "topaz") app.dock?.show(); // đang chạy nền thì hiện lại icon Dock
   if (app.isReady()) app.focus({ steal: true }); // bấm từ app chính -> đưa app con lên trước
   if (PAGES[role]) return openPage(url);
   if (role === "artifact") return openArtifact(url);
@@ -374,16 +377,26 @@ function run() {
       console.log(`PT_HUBTEST ${role} ${ok && gotCookies ? "OK" : "FAIL"}`);
       return app.exit(ok && gotCookies ? 0 : 1);
     }
+    // Topaz Web: luôn hỏi việc upscale ẩn (topaz-worker.js). Mở nền (--pt-bg) thì không mở cửa sổ, ẩn icon Dock.
+    if (role === "topaz" && ok) require("./topaz-worker").start(webTools);
+    if (BG) app.dock?.hide();
     // chưa có lệnh mở nào từ app chính (vd bấm icon ghim trên Dock) -> mở trang mặc định
-    setTimeout(() => {
-      if (!BrowserWindow.getAllWindows().some((w) => !w.isDestroyed())) openHere(null);
-    }, 300);
+    else
+      setTimeout(() => {
+        if (!BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && !HIDDEN.has(w.webContents.id))) openHere(null);
+      }, 300);
+    const t0 = Date.now();
     app.on("activate", () => {
+      if (BG && Date.now() - t0 < 5000) return; // mở nền: macOS tự báo activate lúc khởi động, bỏ qua
       if (!BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isVisible())) openHere(null);
     });
   });
-  // đóng cửa sổ cuối cùng = thoát app con (icon Dock tự biến mất nếu không ghim)
-  app.on("window-all-closed", () => app.quit());
+  // đóng cửa sổ cuối cùng = thoát app con (icon Dock tự biến mất nếu không ghim).
+  // Riêng Topaz Web: chỉ ẩn icon Dock, vẫn chạy nền để tự upscale ẩn.
+  app.on("window-all-closed", () => {
+    if (role === "topaz") app.dock?.hide();
+    else app.quit();
+  });
 }
 
 module.exports = { run };

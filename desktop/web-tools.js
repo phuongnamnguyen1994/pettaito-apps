@@ -7,6 +7,7 @@ const { app, BrowserWindow, screen, shell, session } = require("electron");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const HIDDEN = require("./hidden-wc");
 
 const TOOLS = {
   dreamina: { title: "Dreamina", home: "https://dreamina.capcut.com/ai-tool/home", hosts: ["capcut.com", "capcutapi.com", "dreamina.com", "bytedance.com", "byteoversea.com", "tiktok.com", "google.com", "facebook.com", "apple.com"] },
@@ -107,7 +108,8 @@ function sessionFor(key) {
     // tải ảnh từ Dreamina / Canva: dùng chung cách tải của app (lưu vào Tải về + ô báo)
     if (onDownloadSetup) onDownloadSetup(ses);
     // ảnh tải xong trong cửa sổ Canva / Topaz: gửi luôn về trang pettaito.com (app AI ClickOn tự nhận ảnh, như extension)
-    ses.on("will-download", (_e, item) => {
+    ses.on("will-download", (_e, item, wc) => {
+      if (wc && HIDDEN.has(wc.id)) return; // cửa sổ chạy ẩn (topaz-worker.js) tự lo
       item.once("done", (_ev, state) => {
         if (state !== "completed") return;
         const file = item.getSavePath();
@@ -349,4 +351,4 @@ function open(key, url, files, text) {
   return true;
 }
 
-module.exports = { setup, open, writeTemp, TOOLS, INJECT };
+module.exports = { setup, open, writeTemp, sessionFor, isLogin, TOOLS, INJECT };

@@ -1,0 +1,224 @@
+// Topaz Web chạy ẨN (anh Nam 13/12): Claude / Văn Phòng xếp việc upscale trên pettaito.com,
+// app này hỏi việc mỗi ~10 giây, mở app.topazlabs.com trong cửa sổ KHÔNG hiện (không đụng màn hình, chuột của anh),
+// tự bấm Standard Upscaler + model + scale, chờ xong, tải ảnh rồi gửi lên -> ảnh thành node mới trên canvas AI ClickOn.
+// Dùng gói Topaz Web anh đã đăng nhập trong app (ngăn persist:web-topaz), không tốn credit Topaz API.
+// Chạy ở nơi giữ đăng nhập Topaz: app con "Topaz Web" trên Mac (chạy nền, không icon Dock), các máy khác thì app chính.
+const { BrowserWindow, session, app } = require("electron");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const HIDDEN = require("./hidden-wc");
+
+const SITE = "https://pettaito.com";
+const API = `${SITE}/api/aiclickon/topaz-web`;
+const IDLE_MS = 10_000;
+const MAX_RUN_MS = 25 * 60_000;
+let webTools = null;
+let timer = null;
+let busy = false;
+let started = false;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const api = (q, opt) => session.fromPartition("persist:pettaito").fetch(API + (q || ""), { cache: "no-store", credentials: "include", ...(opt || {}) });
+
+async function report(id, fields, file) {
+  const fd = new FormData();
+  fd.set("id", id);
+  for (const [k, v] of Object.entries(fields || {})) fd.set(k, String(v));
+  if (file) fd.set("file", new Blob([file.bytes], { type: file.type }), file.name);
+  try {
+    const r = await api("", { method: "POST", body: fd });
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
+
+function schedule(ms) {
+  clearTimeout(timer);
+  timer = setTimeout(tick, ms);
+}
+
+async function tick() {
+  if (busy) return;
+  let next = IDLE_MS;
+  try {
+    const r = await api("?claim=1");
+    if (r.status === 401) next = 60_000; // chưa đăng nhập pettaito.com -> hỏi thưa
+    else if (r.ok) {
+      const { job } = await r.json();
+      if (job && job.id) {
+        busy = true;
+        try {
+          await run(job);
+        } catch (e) {
+          await report(job.id, { error: `App ClickOn lỗi khi chạy Topaz Web: ${e && e.message ? e.message : e}` });
+        }
+        busy = false;
+        next = 500; // còn việc thì làm tiếp ngay
+      }
+    }
+  } catch {
+    next = 30_000;
+  }
+  schedule(next);
+}
+
+/* -------- phần chạy trong trang Topaz Web -------- */
+// bấm như người thật (menu của Topaz mở khi nhấn chuột xuống)
+const HELPERS = `
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const $ = (s) => document.querySelector(s);
+  const until = async (fn, ms) => { const t = Date.now() + ms; while (Date.now() < t) { const v = fn(); if (v) return v; await sleep(300); } return null; };
+  const press = (el) => { for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) el.dispatchEvent(new (t.startsWith('pointer') ? PointerEvent : MouseEvent)(t, { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' })); el.click(); };
+  const esc = () => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+`;
+const START = `(async (F, M, S, FACE) => {${HELPERS}
+  const tab = await until(() => $('[data-testid=workflow-tab-standard-upscaler]'), 40000);
+  if (!tab) return 'loi|Không thấy trang Topaz Web (chưa đăng nhập hoặc Topaz đổi giao diện)';
+  press(tab); await sleep(900);
+  const inp = await until(() => [...document.querySelectorAll('input[type=file]')].find((i) => /image/.test(i.accept || '')), 10000);
+  if (!inp) return 'loi|Không thấy ô chọn ảnh của Topaz Web';
+  const file = new File([Uint8Array.from(atob(F.b64), (c) => c.charCodeAt(0))], F.name, { type: F.type });
+  const d = new DataTransfer(); d.items.add(file);
+  inp.files = d.files; inp.dispatchEvent(new Event('input', { bubbles: true })); inp.dispatchEvent(new Event('change', { bubbles: true }));
+  const sub = await until(() => { const b = $('[data-testid=submit-button]'); return b && !b.disabled ? b : null; }, 180000);
+  if (!sub) return 'loi|Topaz Web không nhận ảnh (tải ảnh lên quá 3 phút)';
+  const pick = async (param, opt) => {
+    const p = $('[data-testid=' + param + ']'); if (!p) return false;
+    press(p);
+    const o = await until(() => $('[data-testid=' + opt + ']'), 5000);
+    if (o) press(o);
+    await sleep(500); if ($('[data-testid=' + opt + ']')) { esc(); await sleep(300); }
+    return !!o;
+  };
+  await pick('param-select-model', 'param-option-' + M);
+  await pick('param-scale', 'param-option-' + S + 'x');
+  if (FACE !== null) {
+    const f = $('[data-testid=param-face-recovery]');
+    if (f && /\\bon\\b/i.test(f.innerText) !== FACE) {
+      press(f); await sleep(500);
+      const o = $('[data-testid=param-option-' + (FACE ? 'on' : 'off') + ']'); if (o) { press(o); await sleep(400); }
+      if (document.querySelector('[data-testid^=param-option-]')) esc();
+    }
+  }
+  await sleep(400);
+  const lab = ($('[data-testid=param-select-model]')?.innerText || '').trim() + ' | ' + ($('[data-testid=param-scale]')?.innerText || '').trim();
+  return 'chon|' + lab;
+})`;
+const SUBMIT = `(async () => {${HELPERS}
+  const b = $('[data-testid=submit-button]'); if (!b || b.disabled) return 'loi|Nút chạy của Topaz Web đang khoá';
+  press(b); return 'ok';
+})`;
+const STATE = `(() => {
+  const t = document.body.innerText || '';
+  const m = /(\\d+)\\s+of\\s+(\\d+)\\s+enhanced/i.exec(t);
+  const dl = document.querySelector('[data-testid=results-download-single]');
+  return { url: location.href, done: !!m && m[1] === m[2] && m[1] !== '0', prog: m ? m[0] : '', dl: !!dl && !dl.disabled && dl.getAttribute('aria-disabled') !== 'true', fail: /failed to (enhance|process)|processing failed|out of credits|not enough credits/i.exec(t)?.[0] || '' };
+})()`;
+const DOWNLOAD = `(async () => {${HELPERS}
+  const b = $('[data-testid=results-download-single]'); if (!b) return 'none';
+  press(b); await sleep(1500);
+  // Topaz có thể hỏi định dạng / xác nhận: bấm nút Download trong hộp đó
+  const c = [...document.querySelectorAll('[role=dialog] button, [role=menu] [role=menuitem], [role=menu] button')].find((x) => /download|png|original/i.test(x.innerText || ''));
+  if (c) { press(c); return 'dialog'; }
+  return 'ok';
+})`;
+
+const MODEL_NAME = { standard: "Standard", high_fidelity: "High Fidelity", cgi: "CGI", natural: "Natural Enhance", low_resolution: "Low Resolution" };
+
+async function run(job) {
+  const t0 = Date.now();
+  await report(job.id, { step: "đang tải ảnh gốc" });
+  const sr = await api(`?src=${encodeURIComponent(job.id)}`);
+  if (!sr.ok) return report(job.id, { error: "App không tải được ảnh gốc từ pettaito.com" });
+  const type = (sr.headers.get("content-type") || "image/png").split(";")[0];
+  const bytes = Buffer.from(await sr.arrayBuffer());
+  const ext = type === "image/jpeg" ? "jpg" : type === "image/webp" ? "webp" : "png";
+  const name = `${String(job.name || "anh").replace(/[\\/:*?"<>|]+/g, "-")}.${ext}`;
+
+  webTools.sessionFor("topaz");
+  const w = new BrowserWindow({
+    show: false,
+    width: 1440,
+    height: 960,
+    webPreferences: { partition: "persist:web-topaz", backgroundThrottling: false, spellcheck: false },
+  });
+  const wc = w.webContents;
+  HIDDEN.add(wc.id);
+  wc.setAudioMuted(true);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pt-tzw-"));
+  try {
+    await report(job.id, { step: "đang mở Topaz Web ẩn" });
+    await w.loadURL("https://app.topazlabs.com/").catch(() => {});
+    if (webTools.isLogin(wc.getURL())) return report(job.id, { error: "Topaz Web trong app ClickOn chưa đăng nhập: anh mở Topaz Web (icon trên Dock) đăng nhập 1 lần, rồi giao lại" });
+
+    const r1 = String(await wc.executeJavaScript(`${START}(${JSON.stringify({ b64: bytes.toString("base64"), name, type })}, ${JSON.stringify(job.model)}, ${Number(job.scale)}, ${job.face === null || job.face === undefined ? "null" : !!job.face})`, true));
+    if (r1.startsWith("loi|")) return report(job.id, { error: r1.slice(4) });
+    // chọn sai model / scale thì dừng trước khi bấm chạy (không tốn credit Topaz Web)
+    const lab = r1.slice(5);
+    if (!lab.includes(MODEL_NAME[job.model]) || !new RegExp(`(^|\\D)${Number(job.scale)}x?(\\D|$)`).test(lab.split("|")[1] || ""))
+      return report(job.id, { error: `Không chọn được ${MODEL_NAME[job.model]} ${job.scale}x trên Topaz Web (đang hiện: ${lab}). Chưa chạy, không tốn credit.` });
+    const r2 = String(await wc.executeJavaScript(`${SUBMIT}()`, true));
+    if (r2 !== "ok") return report(job.id, { error: r2.replace(/^loi\|/, "") });
+    await report(job.id, { step: `Topaz Web đang upscale ${MODEL_NAME[job.model]} ${job.scale}x` });
+
+    // chờ xong
+    let st = null;
+    let lastStep = Date.now();
+    while (Date.now() - t0 < MAX_RUN_MS) {
+      await sleep(3000);
+      st = await wc.executeJavaScript(STATE, true).catch(() => null);
+      if (!st) continue;
+      if (st.fail) return report(job.id, { error: `Topaz Web báo: ${st.fail}` });
+      if (st.done && st.dl) break;
+      if (Date.now() - lastStep > 30_000) {
+        lastStep = Date.now();
+        await report(job.id, { step: `Topaz Web đang upscale${st.prog ? ` (${st.prog})` : ""}` });
+      }
+    }
+    if (!st || !st.done) return report(job.id, { error: "Topaz Web chạy quá 25 phút chưa xong" });
+
+    // tải ảnh kết quả về thư mục tạm
+    const got = new Promise((resolve) => {
+      const ses = session.fromPartition("persist:web-topaz");
+      const on = (_e, item, from) => {
+        if (!from || from.id !== wc.id) return;
+        ses.removeListener("will-download", on);
+        const fp = path.join(tmpDir, item.getFilename() || `topaz.${ext}`);
+        item.setSavePath(fp);
+        item.once("done", (_ev, state) => resolve(state === "completed" ? fp : null));
+      };
+      ses.on("will-download", on);
+      setTimeout(() => {
+        ses.removeListener("will-download", on);
+        resolve(null);
+      }, 10 * 60_000);
+    });
+    await report(job.id, { step: "đang tải ảnh kết quả" });
+    await wc.executeJavaScript(`${DOWNLOAD}()`, true);
+    const fp = await got;
+    if (!fp) return report(job.id, { error: "Không tải được ảnh kết quả từ Topaz Web" });
+    const out = fs.readFileSync(fp);
+    const otype = /\.jpe?g$/i.test(fp) ? "image/jpeg" : /\.tiff?$/i.test(fp) ? "image/tiff" : "image/png";
+    if (out.length > 95 * 1024 * 1024) return report(job.id, { error: `Ảnh kết quả ${Math.round(out.length / 1048576)}MB quá lớn để gửi lên: chia ô (Tách ô hàng loạt) rồi upscale từng ô` });
+    await report(job.id, { step: "đang đưa ảnh lên canvas" });
+    const ok = await report(job.id, {}, { bytes: out, type: otype, name: path.basename(fp) });
+    if (!ok) await report(job.id, { error: "Gửi ảnh kết quả lên pettaito.com thất bại" });
+  } finally {
+    HIDDEN.delete(wc.id);
+    if (!w.isDestroyed()) w.destroy();
+    fs.rm(tmpDir, { recursive: true, force: true }, () => {});
+  }
+}
+
+/** bật vòng hỏi việc (gọi 1 lần, sau khi app đã sẵn sàng + có đăng nhập pettaito.com) */
+function start(wt) {
+  if (started) return;
+  started = true;
+  webTools = wt;
+  app.on("before-quit", () => clearTimeout(timer));
+  schedule(5000);
+}
+
+module.exports = { start };

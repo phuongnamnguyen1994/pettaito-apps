@@ -123,9 +123,19 @@ function quitAll() {
   for (const send of peers.values()) send({ t: "quit" });
 }
 
+/** chạy nền app con (không cửa sổ, không icon Dock), vd Topaz Web để tự upscale ẩn; đang chạy rồi thì thôi */
+function background(role) {
+  if (!has(role) || peers.has(role)) return false;
+  const t = launching.get(role) || 0;
+  if (Date.now() - t < 60_000) return true;
+  launching.set(role, Date.now());
+  spawn("/usr/bin/open", ["-g", "-j", bundlePath(app, role), "--args", "--pt-bg"], { detached: true, stdio: "ignore" }).unref();
+  return true;
+}
+
 /** app con này đang chạy (đã kết nối) */
 function running(role) {
   return peers.has(role);
 }
 
-module.exports = { start, has, open, quitAll, running };
+module.exports = { start, has, open, quitAll, running, background };
