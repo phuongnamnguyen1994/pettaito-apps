@@ -32,7 +32,7 @@ function migrateOnce() {
   const mark = path.join(dst, ".copied-from-hub");
   if (fs.existsSync(mark)) return;
   const src = path.join(app.getPath("appData"), variant.hubName, "Partitions");
-  const parts = role === "artifact" || role === "vanphong" ? { pettaito: ["Local Storage"] } : role === "aiclickon" ? { pettaito: ["Local Storage", "IndexedDB"], "web-canva": ["Local Storage", "Cookies"], "web-dreamina": ["Local Storage", "Cookies"] } : { [`web-${R.tool}`]: ["Local Storage", "Cookies"] };
+  const parts = role === "artifact" || role === "vanphong" || role === "kho" ? { pettaito: ["Local Storage"] } : role === "aiclickon" ? { pettaito: ["Local Storage", "IndexedDB"], "web-canva": ["Local Storage", "Cookies"], "web-dreamina": ["Local Storage", "Cookies"] } : { [`web-${R.tool}`]: ["Local Storage", "Cookies"] };
   for (const [part, items] of Object.entries(parts)) {
     for (const it of items) {
       const from = path.join(src, part, it);
@@ -136,6 +136,7 @@ function openHere(url, files) {
 const PAGES = {
   aiclickon: { prefix: `${SITE}/aiclickon/`, home: "canvas.html" },
   vanphong: { prefix: `${SITE}/van-phong/`, home: "index.html" },
+  kho: { prefix: `${SITE}/team/kho`, home: "?w=1&ws=clickon" },
 };
 function openPage(url) {
   const { prefix, home } = PAGES[role];
