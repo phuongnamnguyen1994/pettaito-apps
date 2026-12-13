@@ -5,6 +5,7 @@ const fs = require("fs");
 const net = require("net");
 const { spawn } = require("child_process");
 const { ROLES, socketPath, bundlePath, lineStream, cookieForSet } = require("./sub-roles");
+const snap = require("./snap"); // ghép dính cửa sổ: cửa sổ app con cũng ghép được với app chính / app con khác
 
 const SITE_HOST = "pettaito.com";
 const peers = new Map(); // role -> send()
@@ -86,14 +87,30 @@ function onPeer(sock) {
     else if (m.t === "web-tool") handlers.openWebTool?.(m.key, m.url, m.files);
     else if (m.t === "download") relayDownload(role, m);
     else if (m.t === "focused") handlers.onFocus?.(role);
+    else if (m.t === "snap") snapMsg(role, send, m);
+    else if (m.t === "snap-split") m.all ? snap.splitAll(`${role}:${m.wid}`) : snap.split(`${role}:${m.wid}`);
   });
   sock.on("error", () => {});
   sock.on("close", () => {
     if (role && peers.get(role) === send) {
       peers.delete(role);
+      snap.removePrefix(`${role}:`);
       handlers.onGone?.(role);
     }
   });
+}
+
+/** cửa sổ của app con báo vị trí / trạng thái -> bộ não ghép dính; lệnh dời cửa sổ gửi ngược lại qua ổ cắm */
+function snapMsg(role, send, m) {
+  const wid = Number(m.wid);
+  if (!Number.isFinite(wid)) return;
+  const id = `${role}:${wid}`;
+  if (m.ev === "open") {
+    const info = { ...(m.info || {}) };
+    info.key = info.key ? `${role}/${info.key}` : null; // tách tên với cửa sổ cùng tên của app khác
+    snap.add(id, { set: (b) => send({ t: "snap-do", wid, k: "set", b }), cmd: (c) => send({ t: "snap-do", wid, k: "cmd", c }), grouped: (on) => send({ t: "snap-do", wid, k: "grouped", on }) }, info);
+  } else if (m.ev === "close") snap.remove(id);
+  else snap.report(id, m.ev, m.b || null);
 }
 
 /** khởi động ổ cắm nội bộ; h = { openMain, openViewer, openAppWindow, openWebTool, onFocus, onGone } của app chính */

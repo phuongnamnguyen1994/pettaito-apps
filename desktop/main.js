@@ -19,6 +19,8 @@ const webTools = require("./web-tools");
 const subHub = require("./sub-hub");
 const saveFolder = require("./save-folder");
 const claudeLocal = require("./claude-local");
+const snap = require("./snap"); // ghép dính cửa sổ kiểu Blender (bộ não)
+const snapWin = require("./snap-win");
 
 const SITE = "https://pettaito.com";
 let win = null;
@@ -120,6 +122,7 @@ function createWindow() {
       spellcheck: false,
     },
   });
+  win.ptSnapKey = "main"; // nhớ chỗ trong khối ghép dính
   win.loadURL(variant.url);
   // trang tải lại -> báo lại khung Claude đang mở để trang chừa chỗ
   win.webContents.on("did-finish-load", () => claudePanel.refresh());
@@ -195,6 +198,7 @@ function createMini() {
       spellcheck: false,
     },
   });
+  mini.ptSnapSkip = true; // khung nổi nhỏ: không ghép dính
   // nổi trên cả Viber / Zalo đang mở toàn màn hình
   mini.setAlwaysOnTop(true, "floating");
   mini.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -330,6 +334,7 @@ function openArtifact(url) {
     },
   });
   artifacts.set(id, v);
+  v.ptSnapKey = `artifact:${id}`;
   v.on("closed", () => artifacts.delete(id));
   v.loadURL(`${SITE}/team/artifact/${id}?w=1`);
   v.webContents.setWindowOpenHandler(({ url: u }) => {
@@ -395,6 +400,7 @@ function openAppWindow(key, url) {
     },
   });
   appWins.set(key, v);
+  v.ptSnapKey = `app:${key}`;
   lastApp = key;
   v.on("focus", () => (lastApp = key));
   v.on("closed", () => {
@@ -644,9 +650,23 @@ app.whenReady().then(() => {
       ...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),
       { role: "editMenu" },
       { role: "viewMenu" },
-      { role: "windowMenu" },
+      // Window: thêm "Tách ra khỏi khối (Split)" cho ghép dính kiểu Blender
+      process.platform === "darwin"
+        ? { label: "Window", role: "window", submenu: [{ role: "minimize" }, { role: "zoom" }, { type: "separator" }, ...snapWin.menuItems(), { type: "separator" }, { role: "front" }] }
+        : { label: "Window", submenu: [{ role: "minimize" }, { type: "separator" }, ...snapWin.menuItems(), { type: "separator" }, { role: "close" }] },
     ]),
   );
+  // ghép dính cửa sổ: bộ não ở đây, cửa sổ của app chính báo thẳng vào (app con báo qua sub-hub.js)
+  snap.load(path.join(app.getPath("userData"), "snap-groups.json"));
+  snapWin.start({
+    report: (wid, ev, b, info) => {
+      const id = `main:${wid}`;
+      if (ev === "open") snap.add(id, snapWin.handle(wid), info);
+      else if (ev === "close") snap.remove(id);
+      else snap.report(id, ev, b);
+    },
+    split: (wid, all) => (all ? snap.splitAll(`main:${wid}`) : snap.split(`main:${wid}`)),
+  });
   setupSession();
   webTools.setup({ icon: icon("icon.png"), setupDownloads: (ses) => downloads.setup(ses) });
   subHub.start(variant.name, {

@@ -16,7 +16,8 @@ const R = ROLES[role];
 const SELFTEST = process.env.PT_SELFTEST === "1";
 const HUBTEST = process.env.PT_HUBTEST === "1";
 const BG = process.argv.includes("--pt-bg"); // app chính mở nền (Topaz Web tự upscale ẩn)
-const HIDDEN = require("./hidden-wc"); // kiểm tra lúc đóng gói: nối được app chính + nhận đăng nhập
+const HIDDEN = require("./hidden-wc");
+const snapWin = require("./snap-win"); // ghép dính kiểu Blender: báo cửa sổ về app chính // kiểm tra lúc đóng gói: nối được app chính + nhận đăng nhập
 let gotCookies = false;
 let hub = null; // send() tới app chính
 let mainWin = null;
@@ -74,6 +75,7 @@ function connectHub() {
         let chain = Promise.resolve(); // xử lý lần lượt: nạp xong cookie rồi mới mở trang
         hub = lineStream(sock, (m) => (chain = chain.then(() => onHubMsg(m, cookiesIn)).catch(() => {})));
         hub({ t: "hi", role });
+        snapWin.resync(); // cửa sổ mở trước lúc nối được -> báo lại
         // báo app chính cửa sổ nào anh đang dùng: bấm icon thanh menu sẽ mở lại đúng cửa sổ này
         app.on("browser-window-focus", () => hub?.({ t: "focused" }));
         // chờ cookie đăng nhập tối đa 4 giây rồi mở trang
@@ -107,6 +109,7 @@ async function onHubMsg(m, cookiesIn) {
   } else if (m.t === "open") openHere(m.url, m.files);
   else if (m.t === "download") localDownload(m);
   else if (m.t === "quit") app.quit();
+  else if (m.t === "snap-do") snapWin.apply(Number(m.wid), m);
 }
 
 /** ảnh tải xong ở app con khác (Topaz) -> gửi vào trang AI ClickOn đang mở */
@@ -174,6 +177,7 @@ function openPage(url) {
     webPreferences: { preload: path.join(__dirname, "preload.js"), partition: "persist:pettaito", spellcheck: false },
   });
   mainWin = v;
+  v.ptSnapKey = role; // nhớ chỗ trong khối ghép dính
   v.on("closed", () => (mainWin = null));
   v.loadURL(url);
   v.webContents.setWindowOpenHandler(({ url: u }) => {
@@ -257,6 +261,7 @@ function openArtifact(url) {
     webPreferences: { preload: path.join(__dirname, "preload.js"), partition: "persist:pettaito", spellcheck: false },
   });
   artWins.set(id, v);
+  v.ptSnapKey = `artifact:${id}`;
   v.on("closed", () => artWins.delete(id));
   v.loadURL(`${SITE}/team/artifact/${id}?w=1`);
   v.webContents.setWindowOpenHandler(({ url: u }) => {
@@ -363,7 +368,19 @@ function run() {
       t.loadURL("data:text/html,<title>ok</title>");
       return;
     }
-    Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: "appMenu" }, { role: "editMenu" }, { role: "viewMenu" }, { role: "windowMenu" }]));
+    Menu.setApplicationMenu(
+      Menu.buildFromTemplate([
+        { role: "appMenu" },
+        { role: "editMenu" },
+        { role: "viewMenu" },
+        { label: "Window", role: "window", submenu: [{ role: "minimize" }, { role: "zoom" }, { type: "separator" }, ...snapWin.menuItems(), { type: "separator" }, { role: "front" }] },
+      ]),
+    );
+    // ghép dính: báo mọi cửa sổ của app con này về app chính (bộ não nằm ở app chính)
+    snapWin.start({
+      report: (wid, ev, b, info) => hub?.({ t: "snap", wid, ev, b, info }),
+      split: (wid, all) => hub?.({ t: "snap-split", wid, all }),
+    });
     setupSession();
     webTools.setup({
       icon: icon(`${R.icon}.png`),
