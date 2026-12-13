@@ -354,6 +354,7 @@ function openArtifact(url) {
 const APP_WINDOWS = {
   aiclickon: { prefix: `${SITE}/aiclickon/`, title: "AI ClickOn", winAppId: "com.pettaito.clickon.ai" },
   vanphong: { prefix: `${SITE}/van-phong/`, title: "Văn Phòng ClickOn", winAppId: "com.pettaito.clickon.vanphong" },
+  kho: { prefix: `${SITE}/team/kho`, title: "Kho Data", winAppId: "com.pettaito.clickon.kho" },
 };
 const appWins = new Map(); // khoá app -> cửa sổ
 function appKeyOf(url) {
