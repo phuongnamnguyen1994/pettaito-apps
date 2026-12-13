@@ -1,4 +1,4 @@
-// Topaz Web chạy ẨN (anh Nam 13/12): Claude / Văn Phòng xếp việc upscale trên pettaito.com,
+// Topaz Web + Canva tách nền chạy ẨN (anh Nam 13/12): Claude / Văn Phòng xếp việc upscale trên pettaito.com,
 // app này hỏi việc mỗi ~10 giây, mở app.topazlabs.com trong cửa sổ KHÔNG hiện (không đụng màn hình, chuột của anh),
 // tự bấm Standard Upscaler + model + scale, chờ xong, tải ảnh rồi gửi lên -> ảnh thành node mới trên canvas AI ClickOn.
 // Dùng gói Topaz Web anh đã đăng nhập trong app (ngăn persist:web-topaz), không tốn credit Topaz API.
@@ -50,7 +50,7 @@ async function tick() {
       if (job && job.id) {
         busy = true;
         try {
-          await run(job);
+          await (job.tool === "canva" ? runCanva(job) : run(job));
         } catch (e) {
           await report(job.id, { error: `App ClickOn lỗi khi chạy Topaz Web: ${e && e.message ? e.message : e}` });
         }
@@ -205,6 +205,82 @@ async function run(job) {
     await report(job.id, { step: "đang đưa ảnh lên canvas" });
     const ok = await report(job.id, {}, { bytes: out, type: otype, name: path.basename(fp) });
     if (!ok) await report(job.id, { error: "Gửi ảnh kết quả lên pettaito.com thất bại" });
+  } finally {
+    HIDDEN.delete(wc.id);
+    if (!w.isDestroyed()) w.destroy();
+    fs.rm(tmpDir, { recursive: true, force: true }, () => {});
+  }
+}
+
+/* -------- Canva tách nền (canva.com/features/background-remover) chạy ẩn -------- */
+// Đưa ảnh vào trang bằng INJECT có sẵn của web-tools (tự bấm "Tải ảnh lên" + chặn hộp chọn file),
+// chờ Canva tách xong (hiện nút Tải xuống / Download) rồi bấm, bắt file tải về.
+const CANVA_DL = `(async () => {${HELPERS}
+  const seen = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden' && !el.disabled && el.getAttribute('aria-disabled') !== 'true'; };
+  const btns = [...document.querySelectorAll('button, [role=button], a')].filter((el) => seen(el) && /^(tải xuống|tải về|download)(\\s|$)/i.test((el.innerText || el.getAttribute('aria-label') || '').trim()));
+  const b = btns[btns.length - 1]; // nút trong hộp mới mở thường nằm sau cùng
+  if (!b) return 'none';
+  press(b); return 'ok';
+})`;
+const CANVA_ERR = `(() => { const t = document.body.innerText || ''; return /(upgrade to canva pro|nâng cấp lên canva pro|try canva pro|dùng thử canva pro)/i.exec(t)?.[0] || ''; })()`;
+
+async function runCanva(job) {
+  const t0 = Date.now();
+  await report(job.id, { step: "đang tải ảnh gốc" });
+  const sr = await api(`?src=${encodeURIComponent(job.id)}`);
+  if (!sr.ok) return report(job.id, { error: "App không tải được ảnh gốc từ pettaito.com" });
+  const type = (sr.headers.get("content-type") || "image/png").split(";")[0];
+  const bytes = Buffer.from(await sr.arrayBuffer());
+  const ext = type === "image/jpeg" ? "jpg" : type === "image/webp" ? "webp" : "png";
+  const name = `${String(job.name || "anh").replace(/[\\/:*?"<>|]+/g, "-")}.${ext}`;
+  webTools.sessionFor("canva");
+  const w = new BrowserWindow({ show: false, width: 1440, height: 960, webPreferences: { partition: "persist:web-canva", backgroundThrottling: false, spellcheck: false } });
+  const wc = w.webContents;
+  HIDDEN.add(wc.id);
+  wc.setAudioMuted(true);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pt-cva-"));
+  try {
+    await report(job.id, { step: "đang mở Canva ẩn" });
+    await w.loadURL("https://www.canva.com/features/background-remover/").catch(() => {});
+    const data = [{ name, type, b64: bytes.toString("base64") }];
+    const r1 = String(await wc.executeJavaScript(`${webTools.INJECT}(${JSON.stringify(data)}, "")`, true).catch((e) => "loi|" + e.message));
+    if (r1 !== "input" && r1 !== "drop") return report(job.id, { error: `Không đưa được ảnh vào Canva Background Remover (${r1}). Có thể Canva trong app chưa đăng nhập: anh mở Canva trong AI ClickOn đăng nhập 1 lần.` });
+    await report(job.id, { step: "Canva đang tách nền" });
+    const got = new Promise((resolve) => {
+      const ses = session.fromPartition("persist:web-canva");
+      const on = (_e, item, from) => {
+        if (!from || from.id !== wc.id) return;
+        ses.removeListener("will-download", on);
+        const fp = path.join(tmpDir, item.getFilename() || "canva.png");
+        item.setSavePath(fp);
+        item.once("done", (_ev, state) => resolve(state === "completed" ? fp : null));
+      };
+      ses.on("will-download", on);
+      setTimeout(() => {
+        ses.removeListener("will-download", on);
+        resolve(null);
+      }, 6 * 60_000);
+    });
+    let fp = null;
+    let clicks = 0;
+    const race = got.then((v) => (fp = v || "x"));
+    while (!fp && Date.now() - t0 < 6 * 60_000) {
+      await sleep(3000);
+      const pro = await wc.executeJavaScript(CANVA_ERR, true).catch(() => "");
+      if (pro) return report(job.id, { error: `Canva đòi gói trả phí: "${pro}"` });
+      if (clicks < 4) {
+        const r = await wc.executeJavaScript(`${CANVA_DL}()`, true).catch(() => "none");
+        if (r === "ok") {
+          clicks++;
+          await Promise.race([race, sleep(5000)]);
+        }
+      }
+    }
+    if (!fp || fp === "x") return report(job.id, { error: "Canva chưa cho tải ảnh tách nền sau 6 phút" });
+    const out = fs.readFileSync(fp);
+    await report(job.id, { step: "đang đưa ảnh lên canvas" });
+    const ok = await report(job.id, {}, { bytes: out, type: /\.jpe?g$/i.test(fp) ? "image/jpeg" : "image/png", name: path.basename(fp) });
+    if (!ok) await report(job.id, { error: "Gửi ảnh tách nền lên pettaito.com thất bại" });
   } finally {
     HIDDEN.delete(wc.id);
     if (!w.isDestroyed()) w.destroy();
