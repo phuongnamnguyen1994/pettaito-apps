@@ -43,7 +43,7 @@ async function tick() {
   if (busy) return;
   let next = IDLE_MS;
   try {
-    const r = await api("?claim=1");
+    const r = await api("?claim=1&tools=topaz,canva"); // báo web là app này chạy được cả Canva (app cũ không báo thì web không giao việc Canva)
     if (r.status === 401) next = 60_000; // chưa đăng nhập pettaito.com -> hỏi thưa
     else if (r.ok) {
       const { job } = await r.json();
@@ -52,7 +52,7 @@ async function tick() {
         try {
           await (job.tool === "canva" ? runCanva(job) : run(job));
         } catch (e) {
-          await report(job.id, { error: `App ClickOn lỗi khi chạy Topaz Web: ${e && e.message ? e.message : e}` });
+          await report(job.id, { error: `App ClickOn lỗi khi chạy ${job.tool === "canva" ? "Canva" : "Topaz Web"}: ${e && e.message ? e.message : e}` });
         }
         busy = false;
         next = 500; // còn việc thì làm tiếp ngay
