@@ -222,6 +222,8 @@ const CANVA_DL = `(async () => {${HELPERS}
   if (!b) return 'none';
   press(b); return 'ok';
 })`;
+// chữ trên hộp thoại / trang Canva lúc kẹt (gửi kèm lỗi)
+const CANVA_STATE = `(() => { const d = [...document.querySelectorAll('[role=dialog]')].pop(); const t = ((d || document.body).innerText || '').replace(/\\s+/g, ' ').trim(); return location.pathname + ' | ' + t.slice(0, 260); })()`;
 const CANVA_ERR = `(() => { const t = document.body.innerText || ''; return /(upgrade to canva pro|nâng cấp lên canva pro|try canva pro|dùng thử canva pro)/i.exec(t)?.[0] || ''; })()`;
 
 async function runCanva(job) {
@@ -276,7 +278,11 @@ async function runCanva(job) {
         }
       }
     }
-    if (!fp || fp === "x") return report(job.id, { error: "Canva chưa cho tải ảnh tách nền sau 6 phút" });
+    if (!fp || fp === "x") {
+      // ghi lại Canva đang hiện gì để biết vì sao kẹt (14/12: kẹt cả ảnh nhỏ, không thấy được cửa sổ ẩn)
+      const seenTxt = String(await wc.executeJavaScript(CANVA_STATE, true).catch((e) => "không đọc được trang: " + e.message));
+      return report(job.id, { error: `Canva chưa cho tải ảnh tách nền sau 6 phút (bấm Tải xuống ${clicks} lần). Canva đang hiện: ${seenTxt}`.slice(0, 390) });
+    }
     const out = fs.readFileSync(fp);
     await report(job.id, { step: "đang đưa ảnh lên canvas" });
     const ok = await report(job.id, {}, { bytes: out, type: /\.jpe?g$/i.test(fp) ? "image/jpeg" : "image/png", name: path.basename(fp) });
