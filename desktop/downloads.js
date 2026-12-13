@@ -3,6 +3,7 @@
 // - Báo tiến trình / tải xong cho trang web (ô thông báo góc trên bên phải, trang tự vẽ).
 // - Trang chưa có ô thông báo (web cũ) hoặc cửa sổ đang ẩn -> thông báo hệ thống, bấm vào mở thư mục chứa file.
 const { app, ipcMain, shell, Notification, BrowserWindow, nativeImage } = require("electron");
+const HIDDEN = require("./hidden-wc");
 const path = require("path");
 const fs = require("fs");
 
@@ -68,6 +69,7 @@ function notifyDone(d) {
 
 function setup(ses) {
   ses.on("will-download", (_e, item, wc) => {
+    if (wc && HIDDEN.has(wc.id)) return; // cửa sổ chạy ẩn tự lo phần tải về
     const id = String(++seq);
     const file = uniquePath(app.getPath("downloads"), item.getFilename());
     item.setSavePath(file);

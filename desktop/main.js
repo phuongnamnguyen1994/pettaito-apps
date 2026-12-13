@@ -661,6 +661,15 @@ app.whenReady().then(() => {
   });
   createWindow();
   buildTray();
+  // Topaz Web chạy ẩn (tự upscale cho Claude / Văn Phòng): chạy ở nơi giữ đăng nhập Topaz.
+  // Mac có app con Topaz Web -> giữ app con đó chạy nền; máy khác -> chạy ngay trong app chính.
+  if (variant.slug === "clickon") {
+    if (subHub.has("topaz")) {
+      const keep = () => subHub.background("topaz");
+      setTimeout(keep, 8000);
+      setInterval(keep, 5 * 60_000);
+    } else require("./topaz-worker").start(webTools);
+  }
   focus.init(() => {
     refreshTrayMenu();
     applyFocusUi();
