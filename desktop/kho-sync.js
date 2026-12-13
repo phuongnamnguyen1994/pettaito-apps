@@ -1,0 +1,276 @@
+// Kho Data: đồng bộ thư mục trên máy (anh Nam 13/12).
+// Trong Kho Data (pettaito.com/team/kho) bấm "Sync folder" → "Chọn folder trên máy này" → app mở hộp chọn thư mục.
+// Cứ mỗi phút app hỏi web các thư mục của máy này; tới lượt (5 phút / bấm "Đồng bộ ngay" / vừa mở app) thì quét:
+// file mới hoặc đổi dung lượng → gửi THẲNG vào kho R2 (chia đoạn, như web) → web làm ảnh xem trước + AI xếp kệ,
+// trùng thì chép đè bản cũ. Xoá file trên máy thì Kho vẫn giữ. Chỉ chạy khi app đang mở.
+// An toàn: chỉ quét thư mục người dùng tự chọn qua hộp thoại của app trên chính máy này (lưu ở userData).
+const { app, dialog, ipcMain, BrowserWindow, session, net } = require("electron");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const crypto = require("crypto");
+
+const SITE = "https://pettaito.com";
+const TICK_MS = 60_000;
+const EVERY_MS = 5 * 60_000;
+const QUIET_MS = 60_000; // file vừa sửa < 1 phút: có thể đang lưu dở (PSD nặng, Google Drive đang tải về) → để lượt sau
+const MAX_SIZE = 20 * 1024 ** 3;
+const MAX_FILES = 50_000;
+const BATCH = 5; // gửi web xếp kệ theo lô
+const PAR = 3; // số đoạn gửi cùng lúc
+
+let timer = null;
+let busy = false;
+let started = false;
+const lastScan = new Map(); // sync id -> lúc quét xong trên máy này
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const ses = () => session.fromPartition("persist:pettaito");
+const api = (p, opt) => ses().fetch(SITE + p, { cache: "no-store", credentials: "include", ...(opt || {}) });
+const post = (p, body) => api(p, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+// ---------- máy này + thư mục đã chọn ----------
+function store() {
+  return path.join(app.getPath("userData"), "kho-sync.json");
+}
+function cfg() {
+  try {
+    const c = JSON.parse(fs.readFileSync(store(), "utf8"));
+    if (c && c.device && Array.isArray(c.dirs)) return c;
+  } catch (e) {}
+  const c = { device: crypto.randomUUID(), dirs: [] };
+  save(c);
+  return c;
+}
+function save(c) {
+  try {
+    fs.writeFileSync(store(), JSON.stringify(c));
+  } catch (e) {}
+}
+function deviceName() {
+  try {
+    if (process.platform === "darwin") return require("child_process").execSync("scutil --get ComputerName", { timeout: 2000 }).toString().trim() || os.hostname();
+  } catch (e) {}
+  return os.hostname();
+}
+function fromSite(e) {
+  try {
+    return (e.senderFrame ? e.senderFrame.url : e.sender.getURL()).startsWith(SITE);
+  } catch (err) {
+    return false;
+  }
+}
+
+// ---------- quét thư mục ----------
+/** file rác / file tạm: không đưa lên Kho */
+function junk(name) {
+  return (
+    name.startsWith(".") || // .DS_Store, ._ảnh.jpg, .tmp.drivedownload…
+    name.startsWith("~$") ||
+    name === "Icon\r" ||
+    /\.(tmp|temp|part|crdownload|download|lock|lnk)$/i.test(name) ||
+    /^(desktop\.ini|thumbs\.db)$/i.test(name)
+  );
+}
+
+async function walk(root) {
+  const out = [];
+  const stack = [""];
+  while (stack.length && out.length < MAX_FILES) {
+    const rel = stack.pop();
+    let ents;
+    try {
+      ents = await fs.promises.readdir(path.join(root, rel), { withFileTypes: true });
+    } catch (e) {
+      continue;
+    }
+    for (const d of ents) {
+      if (junk(d.name)) continue;
+      const r = rel ? `${rel}/${d.name}` : d.name;
+      if (d.isDirectory()) {
+        if (!/\.(app|photoslibrary|lrdata|cocatalog|cosessiondb)$/i.test(d.name)) stack.push(r);
+      } else if (d.isFile()) {
+        try {
+          const st = await fs.promises.stat(path.join(root, r));
+          out.push({ rel: r, size: st.size, mtime: st.mtimeMs });
+        } catch (e) {}
+      }
+    }
+  }
+  return out;
+}
+
+// ---------- gửi 1 file thẳng vào kho R2 ----------
+async function upload(abs, rel, size) {
+  const name = path.basename(rel);
+  const r = await post("/api/upload", { action: "start", name, type: "", size, folder: "kho", big: true });
+  if (!r.ok) throw new Error((await r.text().catch(() => "")) || `Lỗi ${r.status}`);
+  const s = await r.json();
+  if (s.mode !== "direct") throw new Error("Kho chưa bật gửi thẳng");
+  const n = s.urls.length;
+  const parts = new Array(n);
+  const fh = await fs.promises.open(abs, "r");
+  try {
+    let next = 0;
+    const worker = async () => {
+      while (next < n) {
+        const i = next++;
+        const off = i * s.partSize;
+        const len = Math.min(s.partSize, size - off);
+        const buf = Buffer.alloc(len);
+        await fh.read(buf, 0, len, off);
+        let ok = false;
+        for (let t = 0; t < 4 && !ok; t++) {
+          try {
+            const res = await net.fetch(s.urls[i], { method: "PUT", body: buf });
+            if (res.ok) {
+              parts[i] = { partNumber: i + 1, etag: res.headers.get("etag") || "" };
+              ok = true;
+            } else if (t < 3) await sleep(2000 * (t + 1));
+          } catch (e) {
+            if (t < 3) await sleep(2000 * (t + 1));
+          }
+        }
+        if (!ok) throw new Error(`Gửi đoạn ${i + 1}/${n} lỗi`);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(PAR, n) }, worker));
+  } catch (e) {
+    void post("/api/upload", { action: "abort", key: s.key, uploadId: s.uploadId }).catch(() => {});
+    throw e;
+  } finally {
+    await fh.close().catch(() => {});
+  }
+  const c = await post("/api/upload", { action: "complete", key: s.key, uploadId: s.uploadId, parts, name });
+  if (!c.ok) throw new Error(`Hoàn tất lỗi ${c.status}`);
+  const done = await c.json();
+  return { key: done.key, size: done.size, type: done.type || "" };
+}
+
+async function setState(id, patch) {
+  await post("/api/kho", { action: "sync-set", sync_id: id, patch }).catch(() => {});
+}
+
+async function scan(s, root) {
+  const t0 = Date.now();
+  if (!fs.existsSync(root)) {
+    await setState(s.id, { loi: "Không thấy thư mục này trên máy", trang_thai: null, can_quet: false, quet_luc: new Date().toISOString() });
+    return;
+  }
+  await setState(s.id, { trang_thai: "Đang quét…", loi: null });
+  const mr = await api(`/api/kho?map=${encodeURIComponent(s.id)}`);
+  if (!mr.ok) throw new Error(`Không đọc được Kho (${mr.status})`);
+  const map = (await mr.json()).map || {};
+  const files = await walk(root);
+  const now = Date.now();
+  let waiting = 0;
+  const todo = files.filter((f) => {
+    if (!(f.size > 0) || f.size > MAX_SIZE) return false;
+    if (Number(map[f.rel]) === f.size) return false;
+    if (now - f.mtime < QUIET_MS) {
+      waiting++;
+      return false;
+    }
+    return true;
+  });
+  let done = 0;
+  let fail = 0;
+  let lastErr = null;
+  let batch = [];
+  const flush = async () => {
+    if (!batch.length) return;
+    const items = batch;
+    batch = [];
+    const r = await post("/api/kho", { action: "sync-nap", sync_id: s.id, items }).catch(() => null);
+    if (!r || !r.ok) {
+      fail += items.length;
+      done -= items.length;
+      lastErr = `Xếp kệ lỗi ${r ? r.status : "mạng"}`;
+    }
+  };
+  for (const f of todo) {
+    await setState(s.id, { trang_thai: `Đang tải lên ${done + 1}/${todo.length}: ${path.basename(f.rel)}` });
+    try {
+      const u = await upload(path.join(root, f.rel), f.rel, f.size);
+      batch.push({ nguon_id: f.rel, nguon_path: path.dirname(f.rel) === "." ? "" : path.dirname(f.rel), name: path.basename(f.rel), nguon_size: f.size, ...u });
+      done++;
+      if (batch.length >= BATCH) await flush();
+    } catch (e) {
+      fail++;
+      lastErr = `${path.basename(f.rel)}: ${e && e.message ? e.message : e}`;
+    }
+  }
+  await flush();
+  const at = new Date();
+  const hh = at.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+  const line = todo.length ? `${hh}: lên ${done} file${fail ? `, ${fail} lỗi` : ""}` : `${hh}: không có gì mới`;
+  await setState(s.id, {
+    quet_luc: at.toISOString(),
+    can_quet: false,
+    trang_thai: waiting ? `${line} (${waiting} file đang lưu, lượt sau)` : line,
+    loi: lastErr,
+  });
+  lastScan.set(s.id, Date.now());
+  console.log("kho-sync", s.id, line, `${Math.round((Date.now() - t0) / 1000)}s`);
+}
+
+async function tick(force) {
+  if (busy) return;
+  busy = true;
+  let next = TICK_MS;
+  try {
+    const c = cfg();
+    const r = await api(`/api/kho?may=${encodeURIComponent(c.device)}`);
+    if (r.status === 401) next = 3 * TICK_MS;
+    else if (r.ok) {
+      const { syncs } = await r.json();
+      for (const s of syncs || []) {
+        const root = c.dirs.find((d) => d === s.nguon); // chỉ thư mục tự chọn trên máy này
+        if (!root) continue;
+        const last = lastScan.get(s.id) || 0;
+        if (!(force || s.can_quet || !last || (s.tu_dong && Date.now() - last >= EVERY_MS))) continue;
+        try {
+          await scan(s, root);
+        } catch (e) {
+          lastScan.set(s.id, Date.now());
+          await setState(s.id, { loi: String(e && e.message ? e.message : e).slice(0, 200), trang_thai: null, can_quet: false });
+        }
+      }
+    }
+  } catch (e) {}
+  busy = false;
+  clearTimeout(timer);
+  timer = setTimeout(() => tick(false), next);
+}
+
+function start() {
+  if (started) return;
+  started = true;
+  // trang Kho: chọn thư mục trên máy này → { path, name, device, deviceName }
+  ipcMain.handle("pt:kho-pick", async (e) => {
+    if (!fromSite(e)) return null;
+    const w = BrowserWindow.fromWebContents(e.sender);
+    const r = await dialog.showOpenDialog(w, {
+      title: "Chọn thư mục đồng bộ với Kho Data",
+      buttonLabel: "Đồng bộ thư mục này",
+      properties: ["openDirectory"],
+    });
+    if (r.canceled || !r.filePaths[0]) return null;
+    const d = path.resolve(r.filePaths[0]);
+    const c = cfg();
+    if (!c.dirs.includes(d)) c.dirs.push(d);
+    save(c);
+    return { path: d, name: path.basename(d), device: c.device, deviceName: deviceName() };
+  });
+  ipcMain.handle("pt:kho-device", (e) => (fromSite(e) ? { device: cfg().device, deviceName: deviceName() } : null));
+  // "Đồng bộ ngay" bấm trên chính máy này: quét luôn, không chờ lượt hỏi
+  ipcMain.handle("pt:kho-now", (e) => {
+    if (!fromSite(e)) return false;
+    setTimeout(() => tick(true), 300);
+    return true;
+  });
+  // vừa mở app: quét 1 lượt (bắt thay đổi lúc app tắt)
+  timer = setTimeout(() => tick(false), 20_000);
+}
+
+module.exports = { start };

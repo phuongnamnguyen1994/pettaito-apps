@@ -670,6 +670,8 @@ app.whenReady().then(() => {
       setInterval(keep, 5 * 60_000);
     } else require("./topaz-worker").start(webTools);
   }
+  // Kho Data: đồng bộ thư mục trên máy (chỉ thư mục người dùng tự chọn trong app)
+  require("./kho-sync").start();
   focus.init(() => {
     refreshTrayMenu();
     applyFocusUi();

@@ -41,6 +41,12 @@ contextBridge.exposeInMainWorld("ptNative", {
   pickFolder: (start) => ipcRenderer.invoke("pt:folder-pick", start),
   saveToFolder: (dir, sub, name, bytes) => ipcRenderer.invoke("pt:folder-save", dir, sub, name, bytes),
   openFolder: (dir, sub) => ipcRenderer.invoke("pt:folder-open", dir, sub),
+  /** Kho Data: chọn thư mục trên máy này để đồng bộ -> { path, name, device, deviceName } hoặc null */
+  khoPick: () => ipcRenderer.invoke("pt:kho-pick"),
+  /** mã + tên máy này (thư mục đồng bộ thuộc máy nào) */
+  khoDevice: () => ipcRenderer.invoke("pt:kho-device"),
+  /** quét các thư mục đồng bộ của máy này ngay */
+  khoNow: () => ipcRenderer.invoke("pt:kho-now"),
   /** mở Finder chọn đúng file theo đường dẫn trên máy (Văn Phòng ClickOn); "file" | "folder" | "gan-nhat" | "khac-may" | false */
   revealFile: (p) => ipcRenderer.invoke("pt:reveal-file", p),
   /** ảnh vừa tải xong trong cửa sổ Canva / Topaz Web: { tool, name, bytes } */
