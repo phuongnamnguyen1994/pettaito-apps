@@ -1,6 +1,20 @@
 // Cầu nối an toàn giữa trang pettaito.com và app máy tính
 const { contextBridge, ipcRenderer } = require("electron");
 
+// Ghép dính kiểu Blender: cửa sổ đang ghép -> chuột phải ở dải trên cùng (thanh tiêu đề của trang) hiện menu "Tách ra (Split)"
+let snapGrouped = false;
+ipcRenderer.on("pt:snap-grouped", (_e, on) => (snapGrouped = !!on));
+window.addEventListener(
+  "contextmenu",
+  (e) => {
+    if (!snapGrouped || e.clientY > 44) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    ipcRenderer.send("pt:snap-menu");
+  },
+  true,
+);
+
 contextBridge.exposeInMainWorld("ptNative", {
   platform: process.platform,
   /** scheme để Chrome gọi về app sau khi đăng nhập Google */

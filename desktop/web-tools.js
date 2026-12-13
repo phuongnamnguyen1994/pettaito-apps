@@ -309,6 +309,7 @@ function open(key, url, files, text) {
     webPreferences: { partition: `persist:web-${key}`, spellcheck: false },
   });
   wins.set(key, v);
+  v.ptSnapKey = `web:${key}`; // nhớ chỗ trong khối ghép dính
   v.on("closed", () => wins.delete(key));
   watchLast(key, v);
   const wa = WIN_APP[key];
