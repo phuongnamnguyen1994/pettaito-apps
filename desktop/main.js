@@ -495,6 +495,8 @@ function openAppWindow(key, url) {
   v.webContents.on("will-navigate", (e, u) => {
     if (u.startsWith(cfg.prefix)) return;
     e.preventDefault();
+    // bấm Tải về trong app riêng: tải ở chính cửa sổ đó (ô Tải về hiện ở đó), không chuyển sang cửa sổ chat
+    if (u.startsWith(`${SITE}/api/files/`) || /^https:\/\/pettaito\.com\/api\/.*[?&]download=1/.test(u)) return v.webContents.downloadURL(u);
     if (u.startsWith(SITE)) openMain(u);
     else shell.openExternal(u);
   });
