@@ -222,6 +222,36 @@ const CANVA_DL = `(async () => {${HELPERS}
   if (!b) return 'none';
   press(b); return 'ok';
 })`;
+// đưa ảnh thẳng vào ô chọn file của Canva (ưu tiên ô trong hộp thoại "Remove background" đang mở), kèm thả (drop) vào vùng kéo thả.
+// 14/12: bấm nút "Upload image" làm Canva mở hộp thoại tải lên riêng, ảnh INJECT đưa vào ô cũ nên Canva đứng chờ mãi "Drop image here".
+const CANVA_PUT = `(async (F) => {
+  const f = new File([Uint8Array.from(atob(F.b64), (c) => c.charCodeAt(0))], F.name, { type: F.type });
+  const dt = () => { const d = new DataTransfer(); d.items.add(f); return d; };
+  const dlg = [...document.querySelectorAll('[role=dialog]')].pop();
+  const q = (r) => [...r.querySelectorAll('input[type=file]')].filter((x) => !x.disabled && (!x.accept || /image|png|jpe?g|\\*/i.test(x.accept)));
+  let ins = dlg ? q(dlg) : [];
+  const inDlg = ins.length > 0;
+  if (!inDlg) ins = q(document);
+  let how = 'none';
+  if (ins.length) {
+    const x = ins[0];
+    x.files = dt().files;
+    x.dispatchEvent(new Event('input', { bubbles: true }));
+    x.dispatchEvent(new Event('change', { bubbles: true }));
+    how = (inDlg ? 'dlg' : 'page') + '-input';
+  }
+  if (dlg) {
+    const zone = [...dlg.querySelectorAll('*')].filter((el) => /drop (an |your )?image|kéo thả|thả ảnh/i.test(el.textContent || '') && el.children.length < 8).pop();
+    if (zone) {
+      const d = dt();
+      for (const t of ['dragenter', 'dragover', 'drop']) zone.dispatchEvent(new DragEvent(t, { bubbles: true, cancelable: true, dataTransfer: d }));
+      how += '+drop';
+    }
+  }
+  return how;
+})`;
+// hộp thoại Canva còn đang chờ ảnh (chưa nhận ảnh)?
+const CANVA_WAITING = `(() => { const d = [...document.querySelectorAll('[role=dialog]')].pop(); const t = d ? d.innerText || '' : ''; return /(drop image here|upload your image|thả ảnh|tải ảnh lên)/i.test(t) && !/(removing|đang xoá|đang xóa)/i.test(t); })()`;
 // chữ trên hộp thoại / trang Canva lúc kẹt (gửi kèm lỗi)
 const CANVA_STATE = `(() => { const d = [...document.querySelectorAll('[role=dialog]')].pop(); const t = ((d || document.body).innerText || '').replace(/\\s+/g, ' ').trim(); return location.pathname + ' | ' + t.slice(0, 260); })()`;
 const CANVA_ERR = `(() => { const t = document.body.innerText || ''; return /(upgrade to canva pro|nâng cấp lên canva pro|try canva pro|dùng thử canva pro)/i.exec(t)?.[0] || ''; })()`;
@@ -244,9 +274,22 @@ async function runCanva(job) {
   try {
     await report(job.id, { step: "đang mở Canva ẩn" });
     await w.loadURL("https://www.canva.com/features/background-remover/").catch(() => {});
-    const data = [{ name, type, b64: bytes.toString("base64") }];
-    const r1 = String(await wc.executeJavaScript(`${webTools.INJECT}(${JSON.stringify(data)}, "")`, true).catch((e) => "loi|" + e.message));
-    if (r1 !== "input" && r1 !== "drop") return report(job.id, { error: `Không đưa được ảnh vào Canva Background Remover (${r1}). Có thể Canva trong app chưa đăng nhập: anh mở Canva trong AI ClickOn đăng nhập 1 lần.` });
+    const one = { name, type, b64: bytes.toString("base64") };
+    // 1) đưa thẳng vào ô chọn file của trang (không bấm nút Upload), chờ trang có ô chọn file
+    let r1 = "none";
+    for (let i = 0; i < 20 && r1 === "none"; i++) {
+      r1 = String(await wc.executeJavaScript(`${CANVA_PUT}(${JSON.stringify(one)})`, true).catch((e) => "loi|" + e.message));
+      if (r1 === "none") await sleep(1000);
+    }
+    // 2) không có ô nào: cách cũ (bấm nút tải lên + chặn hộp chọn file)
+    if (r1 === "none" || r1.startsWith("loi|")) r1 = String(await wc.executeJavaScript(`${webTools.INJECT}(${JSON.stringify([one])}, "")`, true).catch((e) => "loi|" + e.message));
+    if (r1 === "none" || r1.startsWith("loi|")) return report(job.id, { error: `Không đưa được ảnh vào Canva Background Remover (${r1}). Có thể Canva trong app chưa đăng nhập: anh mở Canva trong AI ClickOn đăng nhập 1 lần.` });
+    // 3) Canva mở hộp thoại tải lên mà vẫn chờ ảnh: đưa ảnh vào ô / vùng thả trong hộp thoại
+    for (let i = 0; i < 4; i++) {
+      await sleep(2500);
+      if (!(await wc.executeJavaScript(CANVA_WAITING, true).catch(() => false))) break;
+      await wc.executeJavaScript(`${CANVA_PUT}(${JSON.stringify(one)})`, true).catch(() => "");
+    }
     await report(job.id, { step: "Canva đang tách nền" });
     const got = new Promise((resolve) => {
       const ses = session.fromPartition("persist:web-canva");
