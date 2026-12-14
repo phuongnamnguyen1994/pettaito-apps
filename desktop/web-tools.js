@@ -244,6 +244,9 @@ const INJECT = `(async (F, TEXT) => {
   return 'drop';
 })`;
 
+// Topaz Web đã nhận ảnh chưa (chữ "N image(s) attached", "Uploading", hoặc đã có ảnh xem trước của asset)
+const TOPAZ_GOT = `(() => /\\b\\d+ (image|video|asset|file)s? (attached|selected|added)|uploading|uploaded/i.test(document.body ? document.body.innerText : '') || !/add assets to enhance/i.test(document.body ? document.body.innerText : ''))()`;
+
 /** đặt ảnh vào trang khi trang tải xong; trang đăng nhập thì chờ tới trang sau (tối đa 5 phút) */
 function deliver(v, key, paths, text) {
   paths = (paths || []).filter(tempOk);
@@ -256,7 +259,7 @@ function deliver(v, key, paths, text) {
     return;
   }
   const wc = v.webContents;
-  let done = false, busy = false;
+  let done = false, busy = false, tries = 0;
   const stop = () => {
     done = true;
     wc.removeListener("did-finish-load", tryNow);
@@ -267,6 +270,18 @@ function deliver(v, key, paths, text) {
     busy = true;
     try {
       const r = await wc.executeJavaScript(`${INJECT}(${JSON.stringify(data)}, ${JSON.stringify(text)})`, true);
+      // Topaz Web (giao diện mới 12/2026): trang chưa chạy xong đã nhận ảnh thì bỏ qua ảnh, ô vẫn "Add assets to enhance"
+      // -> xem trang đã nhận ảnh chưa ("1 image attached" / "Uploading"), chưa thì đưa lại (tối đa 6 lần)
+      if (key === "topaz" && (r === "input" || r === "drop") && tries < 6) {
+        await new Promise((res) => setTimeout(res, 3500));
+        const ok = await wc.executeJavaScript(TOPAZ_GOT, true).catch(() => true);
+        if (!ok) {
+          tries++;
+          busy = false;
+          setTimeout(tryNow, 1500);
+          return;
+        }
+      }
       if (r === "input" || r === "drop" || r === "text") stop();
     } catch {}
     busy = false;
