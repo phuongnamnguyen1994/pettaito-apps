@@ -283,6 +283,40 @@ function watch(root) {
   }
 }
 
+/**
+ * Anh Nam 14/12: chỉ tự đồng bộ khi máy dùng Wi-Fi (hoặc mạng dây), không tự chạy khi phát từ điện thoại / mạng di động.
+ * Mac: xem cổng mạng đang ra Internet (route mặc định). Điểm phát iPhone (cổng 172.20.10.1), iPhone USB, Bluetooth → không.
+ * Bấm "Đồng bộ ngay" thì vẫn chạy (người dùng tự chọn). Máy khác Mac: luôn cho chạy.
+ */
+const tamDung = new Set(); // thư mục đang tạm dừng vì không có Wi-Fi (báo 1 lần)
+let mangLuc = 0;
+let mangOk = true;
+async function mangDuocPhep() {
+  if (process.platform !== "darwin") return true;
+  if (Date.now() - mangLuc < 30_000) return mangOk;
+  const { execFile } = require("child_process");
+  const run = (cmd, args) =>
+    new Promise((res) => execFile(cmd, args, { timeout: 4000 }, (err, out) => res(err ? "" : String(out))));
+  let ok = false;
+  try {
+    const r = await run("/sbin/route", ["-n", "get", "default"]);
+    const dev = (r.match(/interface:\s*(\S+)/) || [])[1];
+    const gw = (r.match(/gateway:\s*(\S+)/) || [])[1] || "";
+    if (dev && !gw.startsWith("172.20.10.")) {
+      const ports = await run("/usr/sbin/networksetup", ["-listallhardwareports"]);
+      const m = ports.split(/\n\s*\n/).find((b) => new RegExp(`Device:\\s*${dev}\\b`).test(b));
+      const ten = m ? (m.match(/Hardware Port:\s*(.+)/) || [])[1] || "" : "";
+      // utun / VPN không có trong danh sách cổng: coi như được (máy đang có mạng thật phía sau)
+      ok = !/iphone|bluetooth|modem|wwan|cellular/i.test(ten);
+    }
+  } catch (e) {
+    ok = true;
+  }
+  mangOk = ok;
+  mangLuc = Date.now();
+  return ok;
+}
+
 async function tick(force) {
   if (busy) return;
   busy = true;
@@ -300,7 +334,14 @@ async function tick(force) {
         const last = lastScan.get(s.id) || 0;
         const changed = s.tu_dong && dirty.has(root);
         if (!(force || s.can_quet || !last || changed || (s.tu_dong && Date.now() - last >= EVERY_MS))) continue;
+        // tự chạy (không phải bấm "Đồng bộ ngay"): chỉ khi đang dùng Wi-Fi / mạng dây
+        if (!force && !s.can_quet && !(await mangDuocPhep())) {
+          if (!tamDung.has(s.id)) void setState(s.id, { trang_thai: "Tạm dừng: máy không dùng Wi-Fi (bấm Đồng bộ ngay để chạy)" });
+          tamDung.add(s.id);
+          continue;
+        }
         dirty.delete(root);
+        tamDung.delete(s.id);
         try {
           await scan(s, root);
         } catch (e) {
