@@ -99,7 +99,7 @@ function onPeer(sock) {
     else if (m.t === "download") relayDownload(role, m);
     else if (m.t === "focused") handlers.onFocus?.(role);
     else if (m.t === "snap") snapMsg(role, send, m);
-    else if (m.t === "kho") send({ t: "kho-r", rid: m.rid, v: khoOp(m) });
+    else if (m.t === "kho") Promise.resolve(khoOp(m)).then((v) => send({ t: "kho-r", rid: m.rid, v }));
     else if (m.t === "snap-split") m.all ? snap.splitAll(`${role}:${m.wid}`) : snap.split(`${role}:${m.wid}`);
   });
   sock.on("error", () => {});
@@ -119,6 +119,7 @@ function khoOp(m) {
     if (m.op === "add" && typeof m.dir === "string") return kho.addDir(m.dir);
     if (m.op === "device") return kho.device();
     if (m.op === "now") return kho.now();
+    if (m.op === "xep") return kho.xepOp(m.xep, m.id, m.thu);
   } catch (e) {
     console.error("kho", e);
   }

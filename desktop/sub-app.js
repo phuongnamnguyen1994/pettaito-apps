@@ -162,7 +162,7 @@ function localDownload(d) {
 /** hỏi app chính việc Kho Data, chờ trả lời tối đa 10 giây */
 const khoWait = new Map();
 let khoSeq = 0;
-function khoAsk(m) {
+function khoAsk(m, ms = 10_000) {
   if (!hub) return Promise.resolve(null);
   const rid = ++khoSeq;
   return new Promise((resolve) => {
@@ -170,7 +170,7 @@ function khoAsk(m) {
     hub({ t: "kho", rid, ...m });
     setTimeout(() => {
       if (khoWait.delete(rid)) resolve(null);
-    }, 10_000);
+    }, ms);
   });
 }
 
@@ -452,6 +452,7 @@ function setupIpc() {
   });
   ipcMain.handle("pt:kho-device", () => khoAsk({ op: "device" }));
   ipcMain.handle("pt:kho-now", () => khoAsk({ op: "now" }));
+  ipcMain.handle("pt:kho-xep", (e, op, id, thu) => khoAsk({ op: "xep", xep: op, id, thu }, 10 * 60_000));
   // các việc chỉ app chính có (khung Claude, ghép dính, thu nhỏ…): trả lời rỗng cho trang khỏi treo
   // lưu ô cắt vào thư mục con (AI ClickOn) — giống app chính
   require("./save-folder").setup();
