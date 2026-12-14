@@ -4,7 +4,7 @@
 // file mới hoặc đổi dung lượng → gửi THẲNG vào kho R2 (chia đoạn, như web) → web làm ảnh xem trước + AI xếp kệ,
 // trùng thì chép đè bản cũ. Xoá file trên máy thì Kho vẫn giữ. Chỉ chạy khi app đang mở.
 // Nhanh hơn (anh Nam 14/12): theo dõi thư mục (fs.watch) → có file mới là quét sau ~20 giây, không chờ lượt 5 phút;
-// gửi 2 file cùng lúc, mỗi file 4 đoạn song song; file lên xong là đưa vào Kho ngay (không chờ đủ lô 5 file).
+// gửi 2 file cùng lúc, mỗi file 4 đoạn song song; từng file lên xong là đưa vào Kho ngay.
 // An toàn: chỉ quét thư mục người dùng tự chọn qua hộp thoại của app trên chính máy này (lưu ở userData).
 const { app, dialog, ipcMain, BrowserWindow, session, net } = require("electron");
 const fs = require("fs");
@@ -18,7 +18,7 @@ const EVERY_MS = 5 * 60_000;
 const QUIET_MS = 20_000; // file vừa sửa < 20 giây: có thể đang lưu dở (PSD nặng, Google Drive đang tải về) → để lượt sau
 const MAX_SIZE = 20 * 1024 ** 3;
 const MAX_FILES = 50_000;
-const BATCH = 5; // gửi web xếp kệ theo lô (tối đa)
+const BATCH = 1; // anh Nam 14/12: đồng bộ từng file, lên xong là vào Kho ngay
 const BATCH_WAIT = 8_000; // file đã lên chờ tối đa 8 giây rồi đưa vào Kho luôn
 const PAR = 4; // số đoạn gửi cùng lúc cho 1 file
 const FILES_PAR = 2; // số file gửi cùng lúc
