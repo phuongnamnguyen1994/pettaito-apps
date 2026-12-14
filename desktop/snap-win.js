@@ -68,12 +68,18 @@ function apply(wid, m) {
   const w = BrowserWindow.fromId(wid);
   if (!w || w.isDestroyed() || !m) return;
   if (m.k === "set" && m.b) {
-    if (w.isMaximized() || w.isFullScreen()) return;
+    // phóng to / toàn màn hình / đang thu nhỏ: không dời được -> báo chỗ thật để bộ não không tưởng là đã dính
+    if (w.isMaximized() || w.isFullScreen() || w.isMinimized()) return void opts?.report(wid, "sync", w.getBounds());
     applying++;
     try {
-      w.setBounds(m.b);
+      w.setBounds(m.b, !!m.anim && process.platform === "darwin");
     } finally {
       applying--;
+    }
+    // macOS không cho đặt đúng chỗ (vướng thanh menu, cỡ tối thiểu…) -> báo chỗ thật
+    if (!m.anim) {
+      const a = w.getBounds();
+      if (Math.abs(a.x - m.b.x) > 3 || Math.abs(a.y - m.b.y) > 3 || Math.abs(a.width - m.b.width) > 3 || Math.abs(a.height - m.b.height) > 3) opts?.report(wid, "sync", a);
     }
   } else if (m.k === "cmd") {
     applying++;
@@ -95,7 +101,7 @@ function apply(wid, m) {
 /** tay cầm cho bộ não khi cửa sổ nằm cùng app với bộ não */
 function handle(wid) {
   return {
-    set: (b) => apply(wid, { k: "set", b }),
+    set: (b, anim) => apply(wid, { k: "set", b, anim }),
     cmd: (c) => apply(wid, { k: "cmd", c }),
     grouped: (on) => apply(wid, { k: "grouped", on }),
   };

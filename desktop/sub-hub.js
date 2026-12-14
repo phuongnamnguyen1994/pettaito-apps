@@ -122,7 +122,7 @@ function snapMsg(role, send, m) {
   if (m.ev === "open") {
     const info = { ...(m.info || {}) };
     info.key = info.key ? `${role}/${info.key}` : null; // tách tên với cửa sổ cùng tên của app khác
-    snap.add(id, { set: (b) => send({ t: "snap-do", wid, k: "set", b }), cmd: (c) => send({ t: "snap-do", wid, k: "cmd", c }), grouped: (on) => send({ t: "snap-do", wid, k: "grouped", on }) }, info);
+    snap.add(id, { set: (b, anim) => send({ t: "snap-do", wid, k: "set", b, anim }), cmd: (c) => send({ t: "snap-do", wid, k: "cmd", c }), grouped: (on) => send({ t: "snap-do", wid, k: "grouped", on }) }, info);
   } else if (m.ev === "close") snap.remove(id);
   else snap.report(id, m.ev, m.b || null);
 }
