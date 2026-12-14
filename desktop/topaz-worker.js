@@ -280,6 +280,8 @@ const CANVA_PUT = `(async (F) => {
 const CANVA_WAITING = `(() => { const d = [...document.querySelectorAll('[role=dialog]')].pop(); const t = d ? d.innerText || '' : ''; return /(drop image here|upload your image|thả ảnh|tải ảnh lên)/i.test(t) && !/(removing|đang xoá|đang xóa)/i.test(t); })()`;
 // chữ trên hộp thoại / trang Canva lúc kẹt (gửi kèm lỗi)
 const CANVA_STATE = `(() => { const d = [...document.querySelectorAll('[role=dialog]')].pop(); const t = ((d || document.body).innerText || '').replace(/\\s+/g, ' ').trim(); return location.pathname + ' | ' + t.slice(0, 260); })()`;
+// Canva đòi đăng nhập mới cho tải
+const CANVA_LOGIN = `(() => /(log in or sign up to continue|đăng nhập hoặc đăng ký để tiếp tục)/i.test(document.body.innerText || ''))()`;
 const CANVA_ERR = `(() => { const t = document.body.innerText || ''; return /(upgrade to canva pro|nâng cấp lên canva pro|try canva pro|dùng thử canva pro)/i.exec(t)?.[0] || ''; })()`;
 
 async function runCanva(job) {
@@ -339,6 +341,9 @@ async function runCanva(job) {
       await sleep(3000);
       const pro = await wc.executeJavaScript(CANVA_ERR, true).catch(() => "");
       if (pro) return report(job.id, { error: `Canva đòi gói trả phí: "${pro}"` });
+      // Canva tách nền xong nhưng đòi đăng nhập mới cho tải (14/12): báo ngay, không chờ hết 6 phút
+      if (await wc.executeJavaScript(CANVA_LOGIN, true).catch(() => false))
+        return report(job.id, { error: "Canva trong app ClickOn chưa đăng nhập nên không cho tải ảnh tách nền. Anh mở AI ClickOn → Canva, đăng nhập tài khoản Canva 1 lần, rồi bấm ↻ Gọi lại." });
       if (clicks < 4) {
         const r = await wc.executeJavaScript(`${CANVA_DL}()`, true).catch(() => "none");
         if (r === "ok") {
