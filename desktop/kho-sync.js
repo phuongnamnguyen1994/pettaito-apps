@@ -356,6 +356,171 @@ async function tick(force) {
   timer = setTimeout(() => tick(false), next);
 }
 
+// ---------- xếp lại folder trên máy theo kệ của Kho (anh Nam 14/12) ----------
+// Dời file vào <folder>/<Khách>/<Kệ>/<Ngăn>/tên file. Chỉ dời, không xoá, không đổi tên (trùng tên thì thêm " (2)").
+// Mỗi lần xếp ghi sổ để Hoàn tác (userData/kho-xep/<sync id>.json, giữ 5 lần gần nhất).
+// Báo Kho đường dẫn mới (sync-doi) để lượt quét sau không up lại.
+function soXep(id) {
+  return path.join(app.getPath("userData"), "kho-xep", `${String(id).replace(/[^\w-]/g, "")}.json`);
+}
+function docSo(id) {
+  try {
+    const a = JSON.parse(fs.readFileSync(soXep(id), "utf8"));
+    return Array.isArray(a) ? a : [];
+  } catch (e) {
+    return [];
+  }
+}
+function ghiSo(id, a) {
+  fs.mkdirSync(path.dirname(soXep(id)), { recursive: true });
+  fs.writeFileSync(soXep(id), JSON.stringify(a.slice(-5)));
+}
+async function choRanh() {
+  for (let i = 0; busy && i < 240; i++) await sleep(500);
+  if (busy) throw new Error("Đang đồng bộ, thử lại sau ít phút");
+  busy = true;
+}
+async function gocCua(id) {
+  const c = cfg();
+  const r = await api(`/api/kho?may=${encodeURIComponent(c.device)}`);
+  if (!r.ok) throw new Error(`Không đọc được Kho (${r.status})`);
+  const s = ((await r.json()).syncs || []).find((x) => x.id === id);
+  const root = s && c.dirs.find((d) => d === s.nguon);
+  if (!root || !fs.existsSync(root)) throw new Error("Folder này không nằm trên máy này");
+  return root;
+}
+/** báo Kho đường dẫn mới, từng lô 300 */
+async function baoDoi(id, doi) {
+  let so = 0;
+  for (let i = 0; i < doi.length; i += 300) {
+    const r = await post("/api/kho", { action: "sync-doi", sync_id: id, doi: doi.slice(i, i + 300) });
+    const j = r.ok ? await r.json().catch(() => null) : null;
+    if (!j || !j.ok) throw new Error((j && j.text) || `Lỗi ${r.status}`);
+    so += j.so || 0;
+  }
+  return so;
+}
+/** xoá thư mục rỗng còn lại (chỉ có .DS_Store thì cũng coi là rỗng), không đụng tới chính folder gốc */
+async function donRong(root, dirs) {
+  const list = [...new Set(dirs)].sort((a, b) => b.length - a.length);
+  for (let d of list) {
+    while (d && d !== "." && d !== "") {
+      const abs = path.join(root, d);
+      try {
+        const ents = await fs.promises.readdir(abs);
+        if (ents.some((n) => n !== ".DS_Store")) break;
+        if (ents.length) await fs.promises.unlink(path.join(abs, ".DS_Store")).catch(() => {});
+        await fs.promises.rmdir(abs);
+      } catch (e) {
+        break;
+      }
+      d = path.dirname(d);
+    }
+  }
+}
+async function cho(abs) {
+  try {
+    await fs.promises.access(abs);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+/** thu: true = chỉ đếm (để hỏi người dùng trước) → { so, bo } */
+async function xepMay(id, thu) {
+  const root = await gocCua(id);
+  const r = await api(`/api/kho?xep_may=${encodeURIComponent(id)}`);
+  if (!r.ok) throw new Error(`Không đọc được Kho (${r.status})`);
+  const items = ((await r.json()).items || []).filter((x) => x.cu && x.moi && x.cu !== x.moi && !x.cu.split("/").includes(".."));
+  const viec = [];
+  let bo = 0;
+  for (const x of items) {
+    const abs = path.join(root, x.cu);
+    try {
+      const st = await fs.promises.stat(abs);
+      if (!st.isFile() || (x.size && st.size !== x.size)) {
+        bo++; // file đã đổi / đang sửa: để yên, lượt sau
+        continue;
+      }
+    } catch (e) {
+      bo++; // không còn trên máy
+      continue;
+    }
+    viec.push(x);
+  }
+  if (thu) return { so: viec.length, bo };
+  await choRanh();
+  const doi = [];
+  try {
+    const dung = new Set();
+    for (const x of viec) {
+      let moi = x.moi;
+      const ext = path.extname(moi);
+      for (let k = 2; dung.has(moi.toLowerCase()) || (await cho(path.join(root, moi))); k++) moi = `${x.moi.slice(0, x.moi.length - ext.length)} (${k})${ext}`;
+      dung.add(moi.toLowerCase());
+      try {
+        await fs.promises.mkdir(path.dirname(path.join(root, moi)), { recursive: true });
+        await fs.promises.rename(path.join(root, x.cu), path.join(root, moi));
+        doi.push({ cu: x.cu, moi });
+      } catch (e) {
+        bo++;
+      }
+    }
+    if (doi.length) {
+      ghiSo(id, [...docSo(id), { at: new Date().toISOString(), doi }]);
+      try {
+        await baoDoi(id, doi);
+      } catch (e) {
+        // Kho không nhận: trả file về chỗ cũ cho khỏi up lại
+        for (const d of doi.slice().reverse()) await fs.promises.rename(path.join(root, d.moi), path.join(root, d.cu)).catch(() => {});
+        ghiSo(id, docSo(id).slice(0, -1));
+        throw e;
+      }
+      await donRong(root, doi.map((d) => path.dirname(d.cu)));
+    }
+  } finally {
+    busy = false;
+  }
+  return { so: doi.length, bo, coHoanTac: true };
+}
+/** trả lần xếp gần nhất về chỗ cũ */
+async function hoanTac(id) {
+  const root = await gocCua(id);
+  const so = docSo(id);
+  const lan = so[so.length - 1];
+  if (!lan) return { so: 0, het: true };
+  await choRanh();
+  const lai = [];
+  try {
+    for (const d of lan.doi.slice().reverse()) {
+      const tu = path.join(root, d.moi);
+      const ve = path.join(root, d.cu);
+      if (!(await cho(tu)) || (await cho(ve))) continue;
+      try {
+        await fs.promises.mkdir(path.dirname(ve), { recursive: true });
+        await fs.promises.rename(tu, ve);
+        lai.push({ cu: d.moi, moi: d.cu });
+      } catch (e) {}
+    }
+    if (lai.length) await baoDoi(id, lai);
+    ghiSo(id, so.slice(0, -1));
+    await donRong(root, lai.map((d) => path.dirname(d.cu)));
+  } finally {
+    busy = false;
+  }
+  return { so: lai.length, con: so.length - 1 };
+}
+async function xepOp(op, id, thu) {
+  try {
+    if (op === "xep") return { ok: true, ...(await xepMay(String(id), !!thu)) };
+    if (op === "hoan-tac") return { ok: true, ...(await hoanTac(String(id))) };
+    if (op === "so") return { ok: true, lan: docSo(String(id)).length };
+  } catch (e) {
+    return { ok: false, text: String(e && e.message ? e.message : e).slice(0, 200) };
+  }
+  return { ok: false, text: "Không rõ việc" };
+}
+
 /** thêm thư mục đồng bộ (đã được người dùng chọn qua hộp thoại của app) */
 function addDir(dir) {
   const d = path.resolve(String(dir));
@@ -389,9 +554,11 @@ function start() {
   ipcMain.handle("pt:kho-device", (e) => (fromSite(e) ? device() : null));
   // "Đồng bộ ngay" bấm trên chính máy này: quét luôn, không chờ lượt hỏi
   ipcMain.handle("pt:kho-now", (e) => (fromSite(e) ? now() : false));
+  // xếp folder trên máy theo kệ / hoàn tác / số lần đã xếp
+  ipcMain.handle("pt:kho-xep", (e, op, id, thu) => (fromSite(e) ? xepOp(op, id, thu) : null));
   // vừa mở app: quét 1 lượt (bắt thay đổi lúc app tắt)
   timer = setTimeout(() => tick(false), 20_000);
 }
 
 // app con Kho Data (Mac) chọn thư mục trong cửa sổ của nó, rồi nhờ app chính (nơi chạy đồng bộ) ghi lại qua sub-hub.js
-module.exports = { start, addDir, device, now };
+module.exports = { start, addDir, device, now, xepOp };
