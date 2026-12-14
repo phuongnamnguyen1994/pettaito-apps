@@ -8,6 +8,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const HIDDEN = require("./hidden-wc");
+const evoto = require("./evoto");
 
 const SITE = "https://pettaito.com";
 const API = `${SITE}/api/aiclickon/topaz-web`;
@@ -43,16 +44,18 @@ async function tick() {
   if (busy) return;
   let next = IDLE_MS;
   try {
-    const r = await api("?claim=1&tools=topaz,canva"); // báo web là app này chạy được cả Canva (app cũ không báo thì web không giao việc Canva)
+    // báo web app này chạy được những gì (app cũ không báo thì web không giao việc Canva / Evoto);
+    // Evoto chỉ báo khi máy là Mac có cài Evoto (máy khác của anh không nhận nhầm việc Evoto)
+    const r = await api(`?claim=1&tools=topaz,canva${evoto.available() ? ",evoto" : ""}`);
     if (r.status === 401) next = 60_000; // chưa đăng nhập pettaito.com -> hỏi thưa
     else if (r.ok) {
       const { job } = await r.json();
       if (job && job.id) {
         busy = true;
         try {
-          await (job.tool === "canva" ? runCanva(job) : run(job));
+          await (job.tool === "canva" ? runCanva(job) : job.tool === "evoto" ? evoto.run(job, api, report) : run(job));
         } catch (e) {
-          await report(job.id, { error: `App ClickOn lỗi khi chạy ${job.tool === "canva" ? "Canva" : "Topaz Web"}: ${e && e.message ? e.message : e}` });
+          await report(job.id, { error: `App ClickOn lỗi khi chạy ${job.tool === "canva" ? "Canva" : job.tool === "evoto" ? "Evoto" : "Topaz Web"}: ${e && e.message ? e.message : e}` });
         }
         busy = false;
         next = 500; // còn việc thì làm tiếp ngay
