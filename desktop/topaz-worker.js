@@ -343,7 +343,7 @@ async function runCanva(job) {
       if (pro) return report(job.id, { error: `Canva đòi gói trả phí: "${pro}"` });
       // Canva tách nền xong nhưng đòi đăng nhập mới cho tải (14/12): báo ngay, không chờ hết 6 phút
       if (await wc.executeJavaScript(CANVA_LOGIN, true).catch(() => false))
-        return report(job.id, { error: "Canva trong app ClickOn chưa đăng nhập nên không cho tải ảnh tách nền. Anh mở AI ClickOn → Canva, đăng nhập tài khoản Canva 1 lần, rồi bấm ↻ Gọi lại." });
+        return report(job.id, { error: "Canva ẩn chưa có đăng nhập Canva nên không cho tải ảnh tách nền. Anh mở AI ClickOn (app tự chép đăng nhập Canva sang Canva ẩn), nếu Canva trong AI ClickOn cũng chưa đăng nhập thì đăng nhập 1 lần, rồi bấm ↻ Gọi lại." });
       if (clicks < 4) {
         const r = await wc.executeJavaScript(`${CANVA_DL}()`, true).catch(() => "none");
         if (r === "ok") {
