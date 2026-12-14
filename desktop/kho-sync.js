@@ -3,6 +3,8 @@
 // Cứ mỗi phút app hỏi web các thư mục của máy này; tới lượt (5 phút / bấm "Đồng bộ ngay" / vừa mở app) thì quét:
 // file mới hoặc đổi dung lượng → gửi THẲNG vào kho R2 (chia đoạn, như web) → web làm ảnh xem trước + AI xếp kệ,
 // trùng thì chép đè bản cũ. Xoá file trên máy thì Kho vẫn giữ. Chỉ chạy khi app đang mở.
+// Nhanh hơn (anh Nam 14/12): theo dõi thư mục (fs.watch) → có file mới là quét sau ~20 giây, không chờ lượt 5 phút;
+// gửi 2 file cùng lúc, mỗi file 4 đoạn song song; file lên xong là đưa vào Kho ngay (không chờ đủ lô 5 file).
 // An toàn: chỉ quét thư mục người dùng tự chọn qua hộp thoại của app trên chính máy này (lưu ở userData).
 const { app, dialog, ipcMain, BrowserWindow, session, net } = require("electron");
 const fs = require("fs");
@@ -13,16 +15,21 @@ const crypto = require("crypto");
 const SITE = "https://pettaito.com";
 const TICK_MS = 60_000;
 const EVERY_MS = 5 * 60_000;
-const QUIET_MS = 60_000; // file vừa sửa < 1 phút: có thể đang lưu dở (PSD nặng, Google Drive đang tải về) → để lượt sau
+const QUIET_MS = 20_000; // file vừa sửa < 20 giây: có thể đang lưu dở (PSD nặng, Google Drive đang tải về) → để lượt sau
 const MAX_SIZE = 20 * 1024 ** 3;
 const MAX_FILES = 50_000;
-const BATCH = 5; // gửi web xếp kệ theo lô
-const PAR = 3; // số đoạn gửi cùng lúc
+const BATCH = 5; // gửi web xếp kệ theo lô (tối đa)
+const BATCH_WAIT = 8_000; // file đã lên chờ tối đa 8 giây rồi đưa vào Kho luôn
+const PAR = 4; // số đoạn gửi cùng lúc cho 1 file
+const FILES_PAR = 2; // số file gửi cùng lúc
 
 let timer = null;
 let busy = false;
 let started = false;
 const lastScan = new Map(); // sync id -> lúc quét xong trên máy này
+const dirty = new Set(); // thư mục vừa có thay đổi (fs.watch) → quét ở lượt gần nhất
+const watchers = new Map(); // thư mục -> fs.FSWatcher
+let soon = null;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ses = () => session.fromPartition("persist:pettaito");
@@ -92,7 +99,8 @@ async function walk(root) {
       } else if (d.isFile()) {
         try {
           const st = await fs.promises.stat(path.join(root, r));
-          out.push({ rel: r, size: st.size, mtime: st.mtimeMs });
+          // ctime: file chép bằng Finder giữ mtime cũ nhưng ctime đổi khi đang ghi → không gửi file chép dở
+          out.push({ rel: r, size: st.size, mtime: Math.max(st.mtimeMs, st.ctimeMs || 0) });
         } catch (e) {}
       }
     }
@@ -177,30 +185,59 @@ async function scan(s, root) {
   let fail = 0;
   let lastErr = null;
   let batch = [];
-  const flush = async () => {
+  let batchAt = 0;
+  const naps = [];
+  const flush = () => {
     if (!batch.length) return;
     const items = batch;
     batch = [];
-    const r = await post("/api/kho", { action: "sync-nap", sync_id: s.id, items }).catch(() => null);
-    if (!r || !r.ok) {
-      fail += items.length;
-      done -= items.length;
-      lastErr = `Xếp kệ lỗi ${r ? r.status : "mạng"}`;
+    naps.push(
+      post("/api/kho", { action: "sync-nap", sync_id: s.id, items })
+        .catch(() => null)
+        .then((r) => {
+          if (!r || !r.ok) {
+            fail += items.length;
+            done -= items.length;
+            lastErr = `Xếp kệ lỗi ${r ? r.status : "mạng"}`;
+          }
+        }),
+    );
+  };
+  // file đã lên xong mà chưa đủ lô: chờ tối đa BATCH_WAIT rồi đưa vào Kho
+  const tm = setInterval(() => {
+    if (batch.length && Date.now() - batchAt >= BATCH_WAIT) flush();
+  }, 1000);
+  let next = 0;
+  let begun = 0;
+  const worker = async () => {
+    while (next < todo.length) {
+      const f = todo[next++];
+      begun++;
+      void setState(s.id, { trang_thai: `Đang tải lên ${Math.min(begun, todo.length)}/${todo.length}: ${path.basename(f.rel)}` });
+      try {
+        const u = await upload(path.join(root, f.rel), f.rel, f.size);
+        if (!batch.length) batchAt = Date.now();
+        batch.push({ nguon_id: f.rel, nguon_path: path.dirname(f.rel) === "." ? "" : path.dirname(f.rel), name: path.basename(f.rel), nguon_size: f.size, ...u });
+        done++;
+        if (batch.length >= BATCH || next >= todo.length) flush();
+      } catch (e) {
+        fail++;
+        lastErr = `${path.basename(f.rel)}: ${e && e.message ? e.message : e}`;
+      }
     }
   };
-  for (const f of todo) {
-    await setState(s.id, { trang_thai: `Đang tải lên ${done + 1}/${todo.length}: ${path.basename(f.rel)}` });
-    try {
-      const u = await upload(path.join(root, f.rel), f.rel, f.size);
-      batch.push({ nguon_id: f.rel, nguon_path: path.dirname(f.rel) === "." ? "" : path.dirname(f.rel), name: path.basename(f.rel), nguon_size: f.size, ...u });
-      done++;
-      if (batch.length >= BATCH) await flush();
-    } catch (e) {
-      fail++;
-      lastErr = `${path.basename(f.rel)}: ${e && e.message ? e.message : e}`;
-    }
+  try {
+    await Promise.all(Array.from({ length: Math.min(FILES_PAR, todo.length) }, worker));
+  } finally {
+    clearInterval(tm);
   }
-  await flush();
+  flush();
+  await Promise.all(naps);
+  // còn file đang lưu dở: quét lại khi nó lưu xong
+  if (waiting) {
+    dirty.add(root);
+    later(QUIET_MS + 2000);
+  }
   const at = new Date();
   const hh = at.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
   const line = todo.length ? `${hh}: lên ${done} file${fail ? `, ${fail} lỗi` : ""}` : `${hh}: không có gì mới`;
@@ -212,6 +249,38 @@ async function scan(s, root) {
   });
   lastScan.set(s.id, Date.now());
   console.log("kho-sync", s.id, line, `${Math.round((Date.now() - t0) / 1000)}s`);
+}
+
+/** quét sớm hơn lượt thường (sau khi thư mục có thay đổi) */
+function later(ms) {
+  clearTimeout(soon);
+  soon = setTimeout(() => {
+    if (busy) return later(5000);
+    clearTimeout(timer);
+    tick(false);
+  }, ms);
+}
+
+/** theo dõi thư mục: có file mới / đổi → đánh dấu, quét sau khi file yên ~20 giây */
+function watch(root) {
+  if (watchers.has(root)) return;
+  try {
+    const w = fs.watch(root, { recursive: true }, (_ev, name) => {
+      const base = name ? path.basename(String(name)) : "";
+      if (base && junk(base)) return;
+      dirty.add(root);
+      later(QUIET_MS + 2000);
+    });
+    w.on("error", () => {
+      try {
+        w.close();
+      } catch (e) {}
+      watchers.delete(root);
+    });
+    watchers.set(root, w);
+  } catch (e) {
+    watchers.set(root, null); // máy không hỗ trợ: vẫn quét 5 phút một lần
+  }
 }
 
 async function tick(force) {
@@ -227,8 +296,11 @@ async function tick(force) {
       for (const s of syncs || []) {
         const root = c.dirs.find((d) => d === s.nguon); // chỉ thư mục tự chọn trên máy này
         if (!root) continue;
+        watch(root);
         const last = lastScan.get(s.id) || 0;
-        if (!(force || s.can_quet || !last || (s.tu_dong && Date.now() - last >= EVERY_MS))) continue;
+        const changed = s.tu_dong && dirty.has(root);
+        if (!(force || s.can_quet || !last || changed || (s.tu_dong && Date.now() - last >= EVERY_MS))) continue;
+        dirty.delete(root);
         try {
           await scan(s, root);
         } catch (e) {
