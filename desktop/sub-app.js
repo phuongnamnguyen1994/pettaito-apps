@@ -247,10 +247,17 @@ function openPage(url) {
   v.webContents.on("will-navigate", (e, u) => {
     if (u.startsWith(prefix)) return;
     e.preventDefault();
+    if (fileLink(u)) return v.webContents.downloadURL(u); // bấm Tải về: tải ngay ở app này, ô Tải về hiện ở đây
     if (otherPage(u)) hub?.({ t: "open-app", key: otherPage(u), url: u });
     else if (u.startsWith(SITE)) hub?.({ t: "open-main", url: u });
     else shell.openExternal(u);
   });
+}
+
+/** link file của pettaito.com (/api/files/…, /api/g/…): tải về ngay trong cửa sổ đang bấm, không chuyển sang app chat
+ *  (anh Nam 14/12: tải về trong AI ClickOn mà ô Tải về nhảy sang cửa sổ chat) */
+function fileLink(u) {
+  return String(u).startsWith(`${SITE}/api/files/`) || /^https:\/\/pettaito\.com\/api\/.*[?&]download=1/.test(String(u));
 }
 
 /** link tới trang của app con khác (vd Văn Phòng bấm "Canvas ↗" -> AI ClickOn) */
@@ -302,6 +309,7 @@ function openArtList(url) {
   v.webContents.on("will-navigate", (e, u) => {
     if (ART_LIST_RE.test(u) || u.startsWith(`${SITE}/login`)) return;
     e.preventDefault();
+    if (fileLink(u)) return v.webContents.downloadURL(u);
     if (isArtifact(u)) openArtifact(u);
     else if (u.startsWith(SITE)) hub?.({ t: "open-main", url: u });
     else shell.openExternal(u);
@@ -378,6 +386,7 @@ function openArtifact(url) {
   v.webContents.on("will-navigate", (e, u) => {
     if (u.startsWith(`${SITE}/team/artifact/${id}`) || u.startsWith(`${SITE}/login`)) return;
     e.preventDefault();
+    if (fileLink(u)) return v.webContents.downloadURL(u);
     if (isArtifact(u)) openArtifact(u);
     else if (u.startsWith(SITE)) hub?.({ t: "open-main", url: u });
     else shell.openExternal(u);
