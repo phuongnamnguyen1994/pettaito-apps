@@ -63,6 +63,8 @@ contextBridge.exposeInMainWorld("ptNative", {
   khoNow: () => ipcRenderer.invoke("pt:kho-now"),
   /** xếp folder đang sync trên máy theo kệ: op "xep" (thu=true chỉ đếm) | "hoan-tac" | "so" */
   khoXep: (op, id, thu) => ipcRenderer.invoke("pt:kho-xep", op, id, thu),
+  /** tốc độ tải lên của Kho trên máy này: { toc: "nhe"|"vua"|"nhanh"|"max", dung } ; truyền set để đổi */
+  khoToc: (set) => ipcRenderer.invoke("pt:kho-toc", set),
   /** mở Finder chọn đúng file theo đường dẫn trên máy (Văn Phòng ClickOn); "file" | "folder" | "gan-nhat" | "khac-may" | false */
   revealFile: (p) => ipcRenderer.invoke("pt:reveal-file", p),
   /** ảnh vừa tải xong trong cửa sổ Canva / Topaz Web: { tool, name, bytes } */

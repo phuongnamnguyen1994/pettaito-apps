@@ -461,6 +461,7 @@ function setupIpc() {
   });
   ipcMain.handle("pt:kho-device", () => khoAsk({ op: "device" }));
   ipcMain.handle("pt:kho-now", () => khoAsk({ op: "now" }));
+  ipcMain.handle("pt:kho-toc", (e, set) => khoAsk({ op: "toc", set }));
   ipcMain.handle("pt:kho-xep", (e, op, id, thu) => khoAsk({ op: "xep", xep: op, id, thu }, 10 * 60_000));
   // các việc chỉ app chính có (khung Claude, ghép dính, thu nhỏ…): trả lời rỗng cho trang khỏi treo
   // lưu ô cắt vào thư mục con (AI ClickOn) — giống app chính
