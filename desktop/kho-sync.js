@@ -22,6 +22,11 @@ const BATCH = 1; // anh Nam 14/12: đồng bộ từng file, lên xong là vào 
 const BATCH_WAIT = 8_000; // file đã lên chờ tối đa 8 giây rồi đưa vào Kho luôn
 const PAR = 4; // số đoạn gửi cùng lúc cho 1 file
 const FILES_PAR = 2; // số file gửi cùng lúc
+/**
+ * Anh Nam 14/12: sync lên chiếm hết băng thông, máy làm việc khác không được → giới hạn tốc độ tải lên (MB/giây)
+ * cho mọi file của Kho cộng lại. Chọn trong Sync folder; mặc định "vua". "max" = không giới hạn.
+ */
+const TOC_DO = { nhe: 1, vua: 3, nhanh: 8, max: 0 };
 
 let timer = null;
 let busy = false;
@@ -108,6 +113,81 @@ async function walk(root) {
   return out;
 }
 
+// ---------- giới hạn tốc độ tải lên + tạm dừng ----------
+const https = require("https");
+let xo = 0; // số byte được phép gửi ngay (thùng token)
+let xoLuc = Date.now();
+let tocNho = null; // nhớ trong bộ nhớ, khỏi đọc file mỗi miếng 64KB
+function tocHienTai() {
+  if (!tocNho) {
+    const c = cfg();
+    tocNho = { toc: TOC_DO[c.toc] !== undefined ? c.toc : "vua", dung: !!c.dung };
+  }
+  return tocNho;
+}
+/** chờ tới lượt được gửi n byte (đang tạm dừng thì chờ tới khi tiếp tục) */
+async function xin(n) {
+  for (;;) {
+    const t = tocHienTai();
+    if (t.dung) {
+      await sleep(1000);
+      continue;
+    }
+    const mb = TOC_DO[t.toc];
+    if (!mb) return;
+    const rate = mb * 1024 * 1024;
+    const now = Date.now();
+    xo = Math.min(rate / 2, xo + ((now - xoLuc) / 1000) * rate);
+    xoLuc = now;
+    if (xo >= n) {
+      xo -= n;
+      return;
+    }
+    await sleep(Math.max(20, Math.ceil(((n - xo) / rate) * 1000)));
+  }
+}
+/** gửi 1 đoạn lên link ký sẵn, từng miếng 64KB theo tốc độ cho phép */
+function putCham(url, buf) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const req = https.request(
+      { method: "PUT", hostname: u.hostname, port: u.port || 443, path: u.pathname + u.search, headers: { "content-length": buf.length } },
+      (res) => {
+        res.resume();
+        res.on("end", () => resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, etag: String(res.headers.etag || "") }));
+      },
+    );
+    req.on("error", reject);
+    req.setTimeout(180_000, () => req.destroy(new Error("Quá thời gian")));
+    (async () => {
+      const MIENG = 64 * 1024;
+      for (let o = 0; o < buf.length; o += MIENG) {
+        const c = buf.subarray(o, o + MIENG);
+        await xin(c.length);
+        if (!req.write(c)) await new Promise((r) => req.once("drain", r));
+      }
+      req.end();
+    })().catch((e) => req.destroy(e));
+  });
+}
+/** gửi 1 đoạn: có giới hạn tốc độ thì đi đường chậm, không thì như cũ */
+async function guiDoan(url, buf) {
+  if (TOC_DO[tocHienTai().toc]) return putCham(url, buf);
+  await xin(0); // đang tạm dừng thì chờ
+  const res = await net.fetch(url, { method: "PUT", body: buf });
+  return { ok: res.ok, etag: res.headers.get("etag") || "" };
+}
+function tocOp(set) {
+  if (set && typeof set === "object") {
+    const c = cfg();
+    if (typeof set.toc === "string" && TOC_DO[set.toc] !== undefined) c.toc = set.toc;
+    if (typeof set.dung === "boolean") c.dung = set.dung;
+    save(c);
+    tocNho = null;
+  }
+  return tocHienTai();
+}
+
 // ---------- gửi 1 file thẳng vào kho R2 ----------
 async function upload(abs, rel, size) {
   const name = path.basename(rel);
@@ -130,9 +210,9 @@ async function upload(abs, rel, size) {
         let ok = false;
         for (let t = 0; t < 4 && !ok; t++) {
           try {
-            const res = await net.fetch(s.urls[i], { method: "PUT", body: buf });
+            const res = await guiDoan(s.urls[i], buf);
             if (res.ok) {
-              parts[i] = { partNumber: i + 1, etag: res.headers.get("etag") || "" };
+              parts[i] = { partNumber: i + 1, etag: res.etag };
               ok = true;
             } else if (t < 3) await sleep(2000 * (t + 1));
           } catch (e) {
@@ -556,9 +636,11 @@ function start() {
   ipcMain.handle("pt:kho-now", (e) => (fromSite(e) ? now() : false));
   // xếp folder trên máy theo kệ / hoàn tác / số lần đã xếp
   ipcMain.handle("pt:kho-xep", (e, op, id, thu) => (fromSite(e) ? xepOp(op, id, thu) : null));
+  // tốc độ tải lên (nhe / vua / nhanh / max) + tạm dừng: đọc khi set rỗng
+  ipcMain.handle("pt:kho-toc", (e, set) => (fromSite(e) ? tocOp(set) : null));
   // vừa mở app: quét 1 lượt (bắt thay đổi lúc app tắt)
   timer = setTimeout(() => tick(false), 20_000);
 }
 
 // app con Kho Data (Mac) chọn thư mục trong cửa sổ của nó, rồi nhờ app chính (nơi chạy đồng bộ) ghi lại qua sub-hub.js
-module.exports = { start, addDir, device, now, xepOp };
+module.exports = { start, addDir, device, now, xepOp, tocOp };

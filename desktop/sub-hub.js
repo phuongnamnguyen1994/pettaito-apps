@@ -120,6 +120,7 @@ function khoOp(m) {
     if (m.op === "device") return kho.device();
     if (m.op === "now") return kho.now();
     if (m.op === "xep") return kho.xepOp(m.xep, m.id, m.thu);
+    if (m.op === "toc") return kho.tocOp(m.set);
   } catch (e) {
     console.error("kho", e);
   }
