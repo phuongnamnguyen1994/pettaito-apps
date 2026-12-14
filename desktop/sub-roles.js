@@ -1,4 +1,5 @@
-// App con có icon riêng dưới Dock (chỉ Mac): AI ClickOn, Topaz Web, Artifact (trang artifact + khung sửa trang), Văn Phòng ClickOn, Kho Data.
+// App con có icon riêng dưới Dock (chỉ Mac): AI ClickOn, Topaz Web, Artifact (danh sách + trang artifact + khung sửa trang), Văn Phòng ClickOn, Kho Data,
+// Tasks, Tiến độ, Gallery, Calendar, Dự án (anh Nam 14/12: mọi app trong menu Công việc là app độc lập, không dính chat).
 // macOS chỉ cho mỗi app 1 icon Dock, nên mỗi cửa sổ muốn icon riêng phải là 1 app riêng.
 // Lúc đóng gói, build tạo sẵn các app con nhỏ trong ClickOn.app/Contents/Helpers/ (dùng chung bộ chạy Electron
 // của app chính, không tốn thêm dung lượng). App chính và app con nói chuyện qua 1 ổ cắm nội bộ (sub.sock):
@@ -11,6 +12,11 @@ const ROLES = {
   artifact: { name: "Artifact", bundleId: "artifact", icon: "sub-artifact", tool: null },
   vanphong: { name: "Văn Phòng", bundleId: "vanphong", icon: "sub-vanphong", tool: null },
   kho: { name: "Kho Data", bundleId: "kho", icon: "sub-kho", tool: null },
+  tasks: { name: "Tasks", bundleId: "tasks", icon: "sub-tasks", tool: null },
+  tiendo: { name: "Tiến độ", bundleId: "tiendo", icon: "sub-tiendo", tool: null },
+  gallery: { name: "Gallery", bundleId: "gallery", icon: "sub-gallery", tool: null },
+  calendar: { name: "Calendar", bundleId: "calendar", icon: "sub-calendar", tool: null },
+  duan: { name: "Dự án", bundleId: "duan", icon: "sub-duan", tool: null },
 };
 
 /** ổ cắm nội bộ nằm trong thư mục dữ liệu của app chính */
