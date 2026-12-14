@@ -120,6 +120,7 @@ function createWindow() {
       preload: path.join(__dirname, "preload.js"),
       partition: "persist:pettaito", // giữ đăng nhập
       spellcheck: false,
+      backgroundThrottling: false, // ẩn vẫn gia hạn đăng nhập đúng giờ (app con dùng chung khoá)
     },
   });
   win.ptSnapKey = "main"; // nhớ chỗ trong khối ghép dính
@@ -167,6 +168,29 @@ function createWindow() {
     dock.detach();
     win = null;
   });
+}
+
+// ---------------------------------------------------------------- giữ đăng nhập cho app con
+// Khoá đăng nhập pt_at chỉ do trang chat (cửa sổ chính) gia hạn mỗi giờ rồi chuyển sang app con (AI ClickOn, Văn Phòng…).
+// Anh dùng app con, cửa sổ chính ẩn: macOS cho app chính "ngủ" (App Nap) / trang ẩn bị chậm đồng hồ -> khoá hết hạn,
+// AI ClickOn báo "cần đăng nhập lại pettaito.com" (14/12). Nên: không cho app chính ngủ, và cứ 5 phút xem khoá,
+// sắp hết hạn mà cửa sổ chính đang ẩn thì tải lại trang ngầm để trang tự gia hạn.
+function keepLogin() {
+  try {
+    require("electron").powerSaveBlocker.start("prevent-app-suspension");
+  } catch {}
+  const check = async () => {
+    try {
+      if (!win || win.isDestroyed() || (win.isVisible() && !win.isMinimized())) return; // đang mở: trang tự gia hạn
+      const cs = await session.fromPartition("persist:pettaito").cookies.get({ name: "pt_at" });
+      const tok = cs[0]?.value;
+      if (!tok) return;
+      const exp = JSON.parse(Buffer.from(tok.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"), "base64").toString()).exp * 1000;
+      if (exp - Date.now() < 12 * 60_000) win.webContents.reload();
+    } catch {}
+  };
+  setTimeout(check, 20_000);
+  setInterval(check, 5 * 60_000);
 }
 
 // ---------------------------------------------------------------- khung mờ báo trước chỗ hít (kiểu Fill & Arrange của macOS)
@@ -716,6 +740,7 @@ app.whenReady().then(() => {
     },
   });
   createWindow();
+  keepLogin();
   buildTray();
   // Topaz Web chạy ẩn (tự upscale cho Claude / Văn Phòng): chạy ở nơi giữ đăng nhập Topaz.
   // Mac có app con Topaz Web -> giữ app con đó chạy nền; máy khác -> chạy ngay trong app chính.
