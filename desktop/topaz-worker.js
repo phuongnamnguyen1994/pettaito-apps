@@ -40,30 +40,53 @@ function schedule(ms) {
   timer = setTimeout(tick, ms);
 }
 
+// Canva chạy SONG SONG tối đa 3 cửa sổ ẩn (anh Nam 14/12: giao 2 việc / nhiều ô thì mở cùng lúc);
+// Topaz và Evoto vẫn 1 việc một lúc (Topaz Web tính credit, Evoto dùng chung 1 thư mục tự xử lý)
+const SLOTS = { canva: 3, topaz: 1, evoto: 1 };
+const running = { canva: 0, topaz: 0, evoto: 0 };
+const NAME = { canva: "Canva", evoto: "Evoto", topaz: "Topaz Web" };
+
+function freeTools() {
+  const all = ["topaz", "canva"].concat(evoto.available() ? ["evoto"] : []);
+  return all.filter((t) => running[t] < SLOTS[t]);
+}
+
 async function tick() {
   if (busy) return;
+  busy = true; // chỉ 1 lượt hỏi việc một lúc (2 lượt cùng lúc có thể nhận trùng 1 việc)
   let next = IDLE_MS;
   try {
-    // báo web app này chạy được những gì (app cũ không báo thì web không giao việc Canva / Evoto);
-    // Evoto chỉ báo khi máy là Mac có cài Evoto (máy khác của anh không nhận nhầm việc Evoto)
-    const r = await api(`?claim=1&tools=topaz,canva${evoto.available() ? ",evoto" : ""}`);
-    if (r.status === 401) next = 60_000; // chưa đăng nhập pettaito.com -> hỏi thưa
-    else if (r.ok) {
-      const { job } = await r.json();
-      if (job && job.id) {
-        busy = true;
-        try {
-          await (job.tool === "canva" ? runCanva(job) : job.tool === "evoto" ? evoto.run(job, api, report) : run(job));
-        } catch (e) {
-          await report(job.id, { error: `App ClickOn lỗi khi chạy ${job.tool === "canva" ? "Canva" : job.tool === "evoto" ? "Evoto" : "Topaz Web"}: ${e && e.message ? e.message : e}` });
+    const free = freeTools();
+    // máy đang chạy hết chỗ: chờ việc đang chạy xong sẽ tự hỏi tiếp
+    if (!free.length) next = IDLE_MS;
+    else {
+      // báo web app này còn nhận được những gì (app cũ không báo thì web không giao việc Canva / Evoto).
+      // Lưu ý: luôn báo "canva" khi máy có Canva (kể cả đang đầy chỗ) để web không tưởng app cũ mà huỷ việc Canva
+      const tools = free.includes("canva") ? free : free.concat(["canva"]);
+      const r = await api(`?claim=1&tools=${tools.join(",")}${free.includes("canva") ? "" : "&full=canva"}`);
+      if (r.status === 401) next = 60_000; // chưa đăng nhập pettaito.com -> hỏi thưa
+      else if (r.ok) {
+        const { job } = await r.json();
+        if (job && job.id) {
+          const tool = job.tool === "canva" || job.tool === "evoto" ? job.tool : "topaz";
+          running[tool]++;
+          (async () => {
+            try {
+              await (tool === "canva" ? runCanva(job) : tool === "evoto" ? evoto.run(job, api, report) : run(job));
+            } catch (e) {
+              await report(job.id, { error: `App ClickOn lỗi khi chạy ${NAME[tool]}: ${e && e.message ? e.message : e}` });
+            }
+            running[tool]--;
+            schedule(300); // xong 1 việc: hỏi việc kế ngay
+          })();
+          next = 800; // còn chỗ thì nhận việc kế (việc Canva thứ 2 chạy song song)
         }
-        busy = false;
-        next = 500; // còn việc thì làm tiếp ngay
       }
     }
   } catch {
     next = 30_000;
   }
+  busy = false;
   schedule(next);
 }
 
