@@ -10,6 +10,9 @@ const snap = require("./snap"); // ghép dính cửa sổ: cửa sổ app con c�
 const SITE_HOST = "pettaito.com";
 const peers = new Map(); // role -> send()
 const pending = new Map(); // role -> url cần mở khi app con kết nối xong
+// đăng nhập Canva của app con AI ClickOn (nơi anh đăng nhập Canva) -> chép sang app con Topaz Web (nơi chạy Canva ẩn),
+// vì mỗi app con giữ cookie riêng (14/12: Canva ẩn "chưa đăng nhập" dù AI ClickOn đã đăng nhập). Chỉ giữ trong bộ nhớ.
+let canvaCookies = null;
 const launching = new Map(); // role -> thời điểm mở
 let handlers = {};
 let server = null;
@@ -75,12 +78,20 @@ function onPeer(sock) {
       if (old && old !== send) old({ t: "quit" });
       launching.delete(role);
       send({ t: "cookies", list: await pettaitoCookies() });
+      if (role === "topaz" && canvaCookies) send({ t: "part-cookies", part: "web-canva", list: canvaCookies });
       const p = pending.get(role);
       pending.delete(role);
       if (p) send({ t: "open", url: p.url, files: p.files });
       return;
     }
     if (!role) return;
+    if (m.t === "part-cookies" && role === "aiclickon" && m.part === "web-canva" && Array.isArray(m.list)) {
+      canvaCookies = m.list;
+      peers.get("topaz")?.({ t: "part-cookies", part: "web-canva", list: canvaCookies });
+      // app chính tự chạy Canva ẩn (không có app con Topaz) thì nạp luôn vào app chính
+      if (!has("topaz")) for (const c of canvaCookies) await session.fromPartition("persist:web-canva").cookies.set(c).catch(() => {});
+      return;
+    }
     if (m.t === "open-main") handlers.openMain?.(m.url);
     else if (m.t === "open-viewer") handlers.openViewer?.(m.url);
     else if (m.t === "open-app") handlers.openAppWindow?.(m.key, m.url);

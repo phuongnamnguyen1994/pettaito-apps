@@ -8,7 +8,7 @@ const fs = require("fs");
 const net = require("net");
 const { spawn } = require("child_process");
 const variant = require("./variant.json"); // { name: tên app con, role, hubName, hubSlug }
-const { ROLES, socketPath, hubBundlePath, lineStream } = require("./sub-roles");
+const { ROLES, socketPath, hubBundlePath, lineStream, cookieForSet } = require("./sub-roles");
 
 const SITE = "https://pettaito.com";
 const role = variant.role;
@@ -75,6 +75,7 @@ function connectHub() {
         let chain = Promise.resolve(); // xử lý lần lượt: nạp xong cookie rồi mới mở trang
         hub = lineStream(sock, (m) => (chain = chain.then(() => onHubMsg(m, cookiesIn)).catch(() => {})));
         hub({ t: "hi", role });
+        if (role === "aiclickon") shareCanva();
         snapWin.resync(); // cửa sổ mở trước lúc nối được -> báo lại
         // báo app chính cửa sổ nào anh đang dùng: bấm icon thanh menu sẽ mở lại đúng cửa sổ này
         app.on("browser-window-focus", () => hub?.({ t: "focused" }));
@@ -97,6 +98,25 @@ function connectHub() {
   });
 }
 
+// AI ClickOn: gửi đăng nhập Canva (cookie canva.com) cho app chính -> app con Topaz Web chạy Canva ẩn dùng chung đăng nhập
+let canvaShared = false;
+function shareCanva() {
+  if (canvaShared) return;
+  canvaShared = true;
+  const ses = session.fromPartition("persist:web-canva");
+  const push = async () => {
+    const all = await ses.cookies.get({}).catch(() => []);
+    const list = all.filter((c) => /(^|\.)canva\.com$/.test(String(c.domain || "").replace(/^\./, ""))).map(cookieForSet);
+    if (list.length) hub?.({ t: "part-cookies", part: "web-canva", list });
+  };
+  push();
+  let t = null;
+  ses.cookies.on("changed", () => {
+    clearTimeout(t);
+    t = setTimeout(push, 3000);
+  });
+}
+
 async function onHubMsg(m, cookiesIn) {
   const ses = session.fromPartition("persist:pettaito");
   if (m.t === "cookies") {
@@ -106,6 +126,10 @@ async function onHubMsg(m, cookiesIn) {
   } else if (m.t === "cookie" && m.cookie) {
     if (m.removed) await ses.cookies.remove(m.cookie.url, m.cookie.name).catch(() => {});
     else await ses.cookies.set(m.cookie).catch(() => {});
+  } else if (m.t === "part-cookies" && m.part === "web-canva" && Array.isArray(m.list)) {
+    // app con Topaz Web nhận đăng nhập Canva từ AI ClickOn (cho Canva ẩn)
+    const cs = session.fromPartition("persist:web-canva");
+    for (const c of m.list) await cs.cookies.set(c).catch(() => {});
   } else if (m.t === "open") openHere(m.url, m.files);
   else if (m.t === "download") localDownload(m);
   else if (m.t === "quit") app.quit();
