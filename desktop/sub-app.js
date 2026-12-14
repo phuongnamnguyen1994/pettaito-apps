@@ -2,7 +2,7 @@
 // App con chỉ mở 1 việc: AI ClickOn = trang /aiclickon/ (+ cửa sổ Canva, Dreamina mở từ đó); Văn Phòng = trang /van-phong/; Topaz Web = web Topaz;
 // Artifact = các trang artifact (/team/artifact/<mã>), mỗi trang 1 cửa sổ.
 // Đăng nhập pettaito.com lấy từ app chính (cookie), không phải đăng nhập lại. Đóng hết cửa sổ = thoát app con.
-const { app, BrowserWindow, Menu, shell, session, ipcMain, Notification, screen, nativeImage } = require("electron");
+const { app, BrowserWindow, Menu, shell, session, ipcMain, Notification, screen, nativeImage, dialog } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const net = require("net");
@@ -110,6 +110,11 @@ async function onHubMsg(m, cookiesIn) {
   else if (m.t === "download") localDownload(m);
   else if (m.t === "quit") app.quit();
   else if (m.t === "snap-do") snapWin.apply(Number(m.wid), m);
+  else if (m.t === "kho-r") {
+    const done = khoWait.get(m.rid);
+    khoWait.delete(m.rid);
+    done?.(m.v ?? null);
+  }
 }
 
 /** ảnh tải xong ở app con khác (Topaz) -> gửi vào trang AI ClickOn đang mở */
@@ -123,6 +128,21 @@ function localDownload(d) {
         if (w.webContents.getURL().startsWith(SITE)) w.webContents.send("pt:webtool-download", { tool: d.tool, name: d.name, bytes });
       } catch {}
     }
+  });
+}
+
+/** hỏi app chính việc Kho Data, chờ trả lời tối đa 10 giây */
+const khoWait = new Map();
+let khoSeq = 0;
+function khoAsk(m) {
+  if (!hub) return Promise.resolve(null);
+  const rid = ++khoSeq;
+  return new Promise((resolve) => {
+    khoWait.set(rid, resolve);
+    hub({ t: "kho", rid, ...m });
+    setTimeout(() => {
+      if (khoWait.delete(rid)) resolve(null);
+    }, 10_000);
   });
 }
 
@@ -336,6 +356,19 @@ function setupIpc() {
     }
     return webTools.open(key, url, paths, opt && typeof opt.prompt === "string" ? opt.prompt : "");
   });
+  // Kho Data: chọn thư mục ngay trong cửa sổ này, việc đồng bộ do app chính chạy -> nhờ app chính ghi lại
+  ipcMain.handle("pt:kho-pick", async (e) => {
+    if (!String(e.senderFrame?.url || "").startsWith(SITE)) return null;
+    const r = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender), {
+      title: "Chọn thư mục đồng bộ với Kho Data",
+      buttonLabel: "Đồng bộ thư mục này",
+      properties: ["openDirectory"],
+    });
+    if (r.canceled || !r.filePaths[0]) return null;
+    return khoAsk({ op: "add", dir: r.filePaths[0] });
+  });
+  ipcMain.handle("pt:kho-device", () => khoAsk({ op: "device" }));
+  ipcMain.handle("pt:kho-now", () => khoAsk({ op: "now" }));
   // các việc chỉ app chính có (khung Claude, ghép dính, thu nhỏ…): trả lời rỗng cho trang khỏi treo
   // lưu ô cắt vào thư mục con (AI ClickOn) — giống app chính
   require("./save-folder").setup();
