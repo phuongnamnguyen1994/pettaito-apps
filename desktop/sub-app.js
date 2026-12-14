@@ -24,6 +24,10 @@ let mainWin = null;
 let webTools = null;
 let downloads = null;
 
+// app con mở trang pettaito.com (cần chép đăng nhập cũ của app chính lần đầu)
+// app con không giữ đăng nhập Canva / Dreamina riêng: mở công cụ web thì nhờ app chính
+const FWD_TOOLS = ["artifact", "tasks", "tiendo", "gallery", "calendar", "duan"];
+const PAGE_ROLES = ["artifact", "vanphong", "kho", "tasks", "tiendo", "gallery", "calendar", "duan"];
 const icon = (f) => nativeImage.createFromPath(path.join(__dirname, "assets", f));
 const lastUrlFile = () => path.join(app.getPath("userData"), "last-url.txt");
 
@@ -33,7 +37,7 @@ function migrateOnce() {
   const mark = path.join(dst, ".copied-from-hub");
   if (fs.existsSync(mark)) return;
   const src = path.join(app.getPath("appData"), variant.hubName, "Partitions");
-  const parts = role === "artifact" || role === "vanphong" || role === "kho" ? { pettaito: ["Local Storage"] } : role === "aiclickon" ? { pettaito: ["Local Storage", "IndexedDB"], "web-canva": ["Local Storage", "Cookies"], "web-dreamina": ["Local Storage", "Cookies"] } : { [`web-${R.tool}`]: ["Local Storage", "Cookies"] };
+  const parts = PAGE_ROLES.includes(role) ? { pettaito: ["Local Storage"] } : role === "aiclickon" ? { pettaito: ["Local Storage", "IndexedDB"], "web-canva": ["Local Storage", "Cookies"], "web-dreamina": ["Local Storage", "Cookies"] } : { [`web-${R.tool}`]: ["Local Storage", "Cookies"] };
   for (const [part, items] of Object.entries(parts)) {
     for (const it of items) {
       const from = path.join(src, part, it);
@@ -184,6 +188,12 @@ const PAGES = {
   aiclickon: { prefix: `${SITE}/aiclickon/`, home: "canvas.html" },
   vanphong: { prefix: `${SITE}/van-phong/`, home: "index.html" },
   kho: { prefix: `${SITE}/team/kho`, home: "?w=1&ws=clickon" },
+  // app Công việc mở riêng (?w=1: khung gọn, không cột chat, tự giữ đăng nhập riêng)
+  tasks: { prefix: `${SITE}/team/tasks`, home: "?w=1" },
+  tiendo: { prefix: `${SITE}/team/tien-do`, home: "?w=1" },
+  gallery: { prefix: `${SITE}/team/galleries`, home: "?w=1" },
+  calendar: { prefix: `${SITE}/team/calendar`, home: "?w=1" },
+  duan: { prefix: `${SITE}/team/projects`, home: "?w=1" },
 };
 function openPage(url) {
   const { prefix, home } = PAGES[role];
@@ -228,6 +238,7 @@ function openPage(url) {
   v.webContents.setWindowOpenHandler(({ url: u }) => {
     if (u.startsWith(prefix) || u.startsWith(`${SITE}/api/files/`)) return { action: "allow" };
     if (u.startsWith(`${SITE}/xem?`)) hub?.({ t: "open-viewer", url: u });
+    else if (isArtifact(u) || ART_LIST_RE.test(u)) hub?.({ t: "open-app", key: "artifact", url: u });
     else if (otherPage(u)) hub?.({ t: "open-app", key: otherPage(u), url: u });
     else if (u.startsWith(SITE)) hub?.({ t: "open-main", url: u });
     else shell.openExternal(u);
@@ -249,11 +260,59 @@ function otherPage(u) {
 
 // ---------------------------------------------------------------- Artifact: mỗi trang 1 cửa sổ
 const ARTIFACT_RE = /^https:\/\/pettaito\.com\/(team\/artifact|p)\/([A-Za-z0-9]{12,32})(?:[/?#]|$)/;
+// danh sách artifact của team (/team/artifact?w=1): 1 cửa sổ riêng trong app con Artifact
+const ART_LIST_RE = /^https:\/\/pettaito\.com\/team\/artifact\/?(?:[?#]|$)/;
+let listWin = null;
+function openArtList(url) {
+  if (!/[?&]w=/.test(url)) url += (url.includes("?") ? "&" : "?") + "w=1";
+  if (listWin && !listWin.isDestroyed()) {
+    if (listWin.isMinimized()) listWin.restore();
+    listWin.show();
+    listWin.focus();
+    return;
+  }
+  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  const w = Math.min(1400, area.width - 60);
+  const h = Math.min(900, area.height - 60);
+  const v = new BrowserWindow({
+    width: w,
+    height: h,
+    x: area.x + Math.round((area.width - w) / 2),
+    y: area.y + Math.round((area.height - h) / 2),
+    minWidth: 480,
+    minHeight: 360,
+    title: R.name,
+    backgroundColor: "#090909",
+    icon: icon(`${R.icon}.png`),
+    autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname, "preload.js"), partition: "persist:pettaito", spellcheck: false },
+  });
+  listWin = v;
+  v.ptSnapKey = "artifact:list";
+  v.on("closed", () => (listWin = null));
+  v.loadURL(url);
+  v.webContents.setWindowOpenHandler(({ url: u }) => {
+    if (isArtifact(u)) openArtifact(u);
+    else if (u.startsWith(`${SITE}/xem?`)) hub?.({ t: "open-viewer", url: u });
+    else if (u.startsWith(`${SITE}/api/files/`)) return { action: "allow" };
+    else if (u.startsWith(SITE)) hub?.({ t: "open-main", url: u });
+    else shell.openExternal(u);
+    return { action: "deny" };
+  });
+  v.webContents.on("will-navigate", (e, u) => {
+    if (ART_LIST_RE.test(u) || u.startsWith(`${SITE}/login`)) return;
+    e.preventDefault();
+    if (isArtifact(u)) openArtifact(u);
+    else if (u.startsWith(SITE)) hub?.({ t: "open-main", url: u });
+    else shell.openExternal(u);
+  });
+}
 const isArtifact = (u) => ARTIFACT_RE.test(String(u || ""));
 const artWins = new Map(); // mã trang -> cửa sổ
 function openArtifact(url) {
   url = String(url || "");
   if (url.startsWith("/")) url = SITE + url;
+  if (ART_LIST_RE.test(url)) return openArtList(url);
   let m = url.match(ARTIFACT_RE);
   if (!m) {
     // bấm icon dưới Dock: đưa cửa sổ đang mở lên, chưa có thì mở lại trang xem gần nhất
@@ -361,7 +420,7 @@ function setupIpc() {
     key = String(key || "");
     // Topaz là app con riêng -> nhờ app chính mở; Canva / Dreamina mở ngay trong app con này
     // app con Artifact không có cửa sổ web công cụ riêng (chưa đăng nhập Canva): nhờ app chính mở
-    if ((ROLES[key] && key !== role) || role === "artifact") {
+    if ((ROLES[key] && key !== role) || FWD_TOOLS.includes(role)) {
       hub?.({ t: "web-tool", key, url: url ? String(url) : undefined });
       return !!hub;
     }
@@ -374,7 +433,7 @@ function setupIpc() {
     const paths = webTools.writeTemp(files);
     url = url ? String(url) : undefined;
     // app con Artifact (xuất file vào Canva): nhờ app chính mở Canva, nơi đã đăng nhập sẵn
-    if ((ROLES[key] && key !== role) || role === "artifact") {
+    if ((ROLES[key] && key !== role) || FWD_TOOLS.includes(role)) {
       hub?.({ t: "web-tool", key, url, files: paths });
       return !!hub;
     }

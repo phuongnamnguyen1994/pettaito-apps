@@ -418,12 +418,22 @@ const APP_WINDOWS = {
   aiclickon: { prefix: `${SITE}/aiclickon/`, title: "AI ClickOn", winAppId: "com.pettaito.clickon.ai" },
   vanphong: { prefix: `${SITE}/van-phong/`, title: "Văn Phòng ClickOn", winAppId: "com.pettaito.clickon.vanphong" },
   kho: { prefix: `${SITE}/team/kho`, title: "Kho Data", winAppId: "com.pettaito.clickon.kho" },
+  // anh Nam 14/12: mọi app trong menu Công việc là app độc lập, không dính chat (trang ?w=1 tự giữ đăng nhập riêng)
+  tasks: { prefix: `${SITE}/team/tasks`, title: "Tasks", winAppId: "com.pettaito.app.tasks" },
+  tiendo: { prefix: `${SITE}/team/tien-do`, title: "Tiến độ", winAppId: "com.pettaito.app.tiendo" },
+  gallery: { prefix: `${SITE}/team/galleries`, title: "Gallery", winAppId: "com.pettaito.app.gallery" },
+  calendar: { prefix: `${SITE}/team/calendar`, title: "Calendar", winAppId: "com.pettaito.app.calendar" },
+  duan: { prefix: `${SITE}/team/projects`, title: "Dự án", winAppId: "com.pettaito.app.duan" },
+  // danh sách artifact (trang artifact /team/artifact/<mã> vẫn mở mỗi trang 1 cửa sổ, xem openArtifact)
+  artifact: { prefix: `${SITE}/team/artifact?`, title: "Artifact", winAppId: "com.pettaito.app.artifact" },
 };
 const appWins = new Map(); // khoá app -> cửa sổ
 function appKeyOf(url) {
   return Object.keys(APP_WINDOWS).find((k) => String(url || "").startsWith(APP_WINDOWS[k].prefix)) || null;
 }
 function openAppWindow(key, url) {
+  // trang artifact gửi từ app Công việc khác -> mở như artifact (mỗi trang 1 cửa sổ)
+  if (key === "artifact" && isArtifact(url)) return openArtifact(url), true;
   const cfg = APP_WINDOWS[key];
   if (!cfg) return false;
   url = String(url || "");
