@@ -8,7 +8,7 @@
 // File này không gọi Electron: mỗi cửa sổ là 1 "tay cầm" { set(b), cmd(c), grouped(on) } (xem snap-win.js).
 const fs = require("fs");
 
-const SNAP = 24; // thả cách cạnh ≤ 24px thì hít
+const SNAP = 24; // thả cách cạnh ≤ 24px (khoảng 0,5cm trên màn Mac) thì hít
 const TOL = 3; // 2 cạnh lệch ≤ 3px coi như trùng
 const MIN_OVERLAP = 60; // 2 cửa sổ phải chồng nhau ít nhất 60px theo chiều kia mới hít
 const ECHO_MS = 450; // vừa dời cửa sổ hộ xong: báo vị trí trong khoảng này là của mình, không phải người dùng kéo
@@ -27,6 +27,12 @@ const near = (a, b, t = TOL) => Math.abs(a - b) <= t;
 const same = (a, b) => near(a.x, b.x) && near(a.y, b.y) && near(a.width, b.width) && near(a.height, b.height);
 const round = (b) => ({ x: Math.round(b.x), y: Math.round(b.y), width: Math.round(b.width), height: Math.round(b.height) });
 const overlap = (a0, a1, b0, b1) => Math.min(a1, b1) - Math.max(a0, b0);
+/** 2 cửa sổ đang sát cạnh nhau thật (dính) */
+function touches(a, c) {
+  const vo = overlap(T(a), B(a), T(c), B(c)) >= 20;
+  const ho = overlap(L(a), R(a), L(c), R(c)) >= 20;
+  return (vo && (near(R(a), L(c)) || near(L(a), R(c)))) || (ho && (near(B(a), T(c)) || near(T(a), B(c))));
+}
 
 function load(path) {
   file = path;
@@ -108,8 +114,38 @@ function restore(w) {
   const dx = anchor.b.x - a.x;
   const dy = anchor.b.y - a.y;
   place(w, { x: s.b.x + dx, y: s.b.y + dy, width: s.b.width, height: s.b.height });
-  const members = anchor.group ? [...anchor.group, w] : [anchor, w];
-  setGroup(members);
+  // chỉ ghép lại nếu mở ra đúng là sát cạnh khối cũ (cửa sổ kia đã đổi cỡ thì thôi, để độc lập)
+  const group = anchor.group ? [...anchor.group] : [anchor];
+  if (group.some((m) => touches(w.b, m.b))) setGroup(prune([...group, w]));
+  else forget(w);
+}
+
+/** khối chỉ gồm các cửa sổ đang sát nhau: cửa sổ nào đã rời ra (không còn chạm) thì tự độc lập */
+function prune(members) {
+  const left = new Set(members);
+  const parts = [];
+  while (left.size) {
+    const first = left.values().next().value;
+    left.delete(first);
+    const part = [first];
+    for (let i = 0; i < part.length; i++)
+      for (const o of [...left])
+        if (touches(part[i].b, o.b)) {
+          left.delete(o);
+          part.push(o);
+        }
+    parts.push(part);
+  }
+  if (parts.length === 1) return parts[0];
+  for (const p of parts) {
+    setGroup(p);
+    if (p.length === 1) forget(p[0]);
+  }
+  return parts.find((p) => p.includes(members[members.length - 1])) || parts[0];
+}
+/** kiểm tra lại khối của w: còn sát nhau không */
+function check(w) {
+  if (w.group) prune([...w.group]);
 }
 
 function remove(id) {
@@ -160,6 +196,7 @@ function report(id, ev, b) {
   if (ev === "show" || ev === "hide") w.vis = ev === "show";
   if (ev === "min" || ev === "restore") {
     w.mini = ev === "min";
+    if (!w.mini) check(w);
     if (followFlag || !w.group) return;
     followFlag++;
     try {
@@ -173,6 +210,7 @@ function report(id, ev, b) {
     return;
   }
   if (ev === "focus") {
+    check(w);
     if (w.group) for (const m of w.group) if (m !== w && !m.mini && m.vis) m.h.cmd("raise");
     return;
   }
@@ -205,6 +243,7 @@ function report(id, ev, b) {
 
 /** thả chuột: thử hít vào cửa sổ gần nhất, rồi ghi nhớ khối */
 function finish(w) {
+  check(w);
   if (w.vis && !w.mini) trySnap(w);
   if (w.group) remember(w);
 }

@@ -88,6 +88,7 @@ function onPeer(sock) {
     else if (m.t === "download") relayDownload(role, m);
     else if (m.t === "focused") handlers.onFocus?.(role);
     else if (m.t === "snap") snapMsg(role, send, m);
+    else if (m.t === "kho") send({ t: "kho-r", rid: m.rid, v: khoOp(m) });
     else if (m.t === "snap-split") m.all ? snap.splitAll(`${role}:${m.wid}`) : snap.split(`${role}:${m.wid}`);
   });
   sock.on("error", () => {});
@@ -98,6 +99,19 @@ function onPeer(sock) {
       handlers.onGone?.(role);
     }
   });
+}
+
+/** app con Kho Data: thư mục đồng bộ do app chính quản lý (kho-sync.js) */
+function khoOp(m) {
+  try {
+    const kho = require("./kho-sync");
+    if (m.op === "add" && typeof m.dir === "string") return kho.addDir(m.dir);
+    if (m.op === "device") return kho.device();
+    if (m.op === "now") return kho.now();
+  } catch (e) {
+    console.error("kho", e);
+  }
+  return null;
 }
 
 /** cửa sổ của app con báo vị trí / trạng thái -> bộ não ghép dính; lệnh dời cửa sổ gửi ngược lại qua ổ cắm */

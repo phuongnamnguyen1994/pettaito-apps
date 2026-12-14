@@ -243,6 +243,21 @@ async function tick(force) {
   timer = setTimeout(() => tick(false), next);
 }
 
+/** thêm thư mục đồng bộ (đã được người dùng chọn qua hộp thoại của app) */
+function addDir(dir) {
+  const d = path.resolve(String(dir));
+  if (!fs.existsSync(d) || !fs.statSync(d).isDirectory()) return null;
+  const c = cfg();
+  if (!c.dirs.includes(d)) c.dirs.push(d);
+  save(c);
+  return { path: d, name: path.basename(d), device: c.device, deviceName: deviceName() };
+}
+const device = () => ({ device: cfg().device, deviceName: deviceName() });
+function now() {
+  setTimeout(() => tick(true), 300);
+  return true;
+}
+
 function start() {
   if (started) return;
   started = true;
@@ -256,21 +271,14 @@ function start() {
       properties: ["openDirectory"],
     });
     if (r.canceled || !r.filePaths[0]) return null;
-    const d = path.resolve(r.filePaths[0]);
-    const c = cfg();
-    if (!c.dirs.includes(d)) c.dirs.push(d);
-    save(c);
-    return { path: d, name: path.basename(d), device: c.device, deviceName: deviceName() };
+    return addDir(r.filePaths[0]);
   });
-  ipcMain.handle("pt:kho-device", (e) => (fromSite(e) ? { device: cfg().device, deviceName: deviceName() } : null));
+  ipcMain.handle("pt:kho-device", (e) => (fromSite(e) ? device() : null));
   // "Đồng bộ ngay" bấm trên chính máy này: quét luôn, không chờ lượt hỏi
-  ipcMain.handle("pt:kho-now", (e) => {
-    if (!fromSite(e)) return false;
-    setTimeout(() => tick(true), 300);
-    return true;
-  });
+  ipcMain.handle("pt:kho-now", (e) => (fromSite(e) ? now() : false));
   // vừa mở app: quét 1 lượt (bắt thay đổi lúc app tắt)
   timer = setTimeout(() => tick(false), 20_000);
 }
 
-module.exports = { start };
+// app con Kho Data (Mac) chọn thư mục trong cửa sổ của nó, rồi nhờ app chính (nơi chạy đồng bộ) ghi lại qua sub-hub.js
+module.exports = { start, addDir, device, now };
