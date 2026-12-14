@@ -169,6 +169,40 @@ function createWindow() {
   });
 }
 
+// ---------------------------------------------------------------- khung mờ báo trước chỗ hít (kiểu Fill & Arrange của macOS)
+let snapBox = null;
+function showSnapPreview(b) {
+  if (!b) {
+    if (snapBox && !snapBox.isDestroyed()) snapBox.hide();
+    return;
+  }
+  if (!snapBox || snapBox.isDestroyed()) {
+    const mac = process.platform === "darwin";
+    snapBox = new BrowserWindow({
+      show: false,
+      frame: false,
+      transparent: true,
+      hasShadow: false,
+      resizable: false,
+      movable: false,
+      focusable: false,
+      skipTaskbar: true,
+      fullscreenable: false,
+      ...(mac ? { vibrancy: "hud", visualEffectState: "active", roundedCorners: true } : {}),
+      webPreferences: { spellcheck: false },
+    });
+    snapBox.ptSnapSkip = true; // không phải cửa sổ thật: không ghép
+    snapBox.setIgnoreMouseEvents(true);
+    snapBox.setAlwaysOnTop(true, "floating");
+    snapBox.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    const html = `<html><body style="margin:0;background:transparent;overflow:hidden"><div style="position:fixed;inset:0;border-radius:12px;background:rgba(255,255,255,${mac ? 0.14 : 0.22});border:1.5px solid rgba(255,255,255,.55);box-shadow:inset 0 0 0 1px rgba(0,0,0,.12)"></div></body></html>`;
+    snapBox.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
+  }
+  const pad = 4; // chừa mép như macOS
+  snapBox.setBounds({ x: b.x + pad, y: b.y + pad, width: Math.max(40, b.width - pad * 2), height: Math.max(40, b.height - pad * 2) });
+  if (!snapBox.isVisible()) snapBox.showInactive();
+}
+
 // ---------------------------------------------------------------- Pettaito thu nhỏ (luôn nằm trên cùng)
 const MINI_FILE = () => path.join(app.getPath("userData"), "mini.json");
 function miniBounds() {
@@ -659,6 +693,7 @@ app.whenReady().then(() => {
   );
   // ghép dính cửa sổ: bộ não ở đây, cửa sổ của app chính báo thẳng vào (app con báo qua sub-hub.js)
   snap.load(path.join(app.getPath("userData"), "snap-groups.json"));
+  snap.setPreview(showSnapPreview);
   snapWin.start({
     report: (wid, ev, b, info) => {
       const id = `main:${wid}`;
