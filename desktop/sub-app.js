@@ -462,7 +462,19 @@ function setupIpc() {
   ipcMain.handle("pt:kho-device", () => khoAsk({ op: "device" }));
   ipcMain.handle("pt:kho-now", () => khoAsk({ op: "now" }));
   ipcMain.handle("pt:kho-toc", (e, set) => khoAsk({ op: "toc", set }));
-  ipcMain.handle("pt:kho-xep", (e, op, id, thu) => khoAsk({ op: "xep", xep: op, id, thu }, 10 * 60_000));
+  ipcMain.handle("pt:kho-xep", async (e, op, id, thu) => {
+    if (op === "tra-cu") {
+      // chọn folder ngay trong cửa sổ Kho, rồi nhờ app chính dời file về như cũ
+      const r = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender), {
+        title: "Chọn folder đã xếp theo kệ để trả về như cũ",
+        buttonLabel: "Trả folder này về như cũ",
+        properties: ["openDirectory"],
+      });
+      if (r.canceled || !r.filePaths[0]) return { ok: true, huy: true };
+      return khoAsk({ op: "xep", xep: op, dir: r.filePaths[0] }, 10 * 60_000);
+    }
+    return khoAsk({ op: "xep", xep: op, id, thu }, 10 * 60_000);
+  });
   // các việc chỉ app chính có (khung Claude, ghép dính, thu nhỏ…): trả lời rỗng cho trang khỏi treo
   // lưu ô cắt vào thư mục con (AI ClickOn) — giống app chính
   require("./save-folder").setup();

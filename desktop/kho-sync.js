@@ -547,7 +547,7 @@ async function xepMay(id, thu) {
       }
     }
     if (doi.length) {
-      ghiSo(id, [...docSo(id), { at: new Date().toISOString(), doi }]);
+      ghiSo(id, [...docSo(id), { at: new Date().toISOString(), goc: root, doi }]);
       try {
         await baoDoi(id, doi);
       } catch (e) {
@@ -590,8 +590,76 @@ async function hoanTac(id) {
   }
   return { so: lai.length, con: so.length - 1 };
 }
-async function xepOp(op, id, thu) {
+/**
+ * Trả folder về như cũ kể cả khi đã gỡ sync (anh Nam 15/12): người dùng chọn lại folder,
+ * app tìm sổ xếp khớp folder đó (theo goc, hoặc sổ cũ chưa có goc thì theo file đang nằm ở chỗ mới),
+ * dời ngược mọi lần xếp, mới nhất trước. Sync còn thì báo Kho đường dẫn cũ, gỡ rồi thì thôi.
+ */
+async function traCu(chon, win) {
+  const o = { title: "Chọn folder đã xếp theo kệ để trả về như cũ", buttonLabel: "Trả folder này về như cũ", properties: ["openDirectory"] };
+  const r = chon ? { filePaths: [chon] } : await (win ? dialog.showOpenDialog(win, o) : dialog.showOpenDialog(o));
+  if (r.canceled || !r.filePaths[0]) return { huy: true };
+  const root = path.resolve(r.filePaths[0]);
+  const dir = path.join(app.getPath("userData"), "kho-xep");
+  let ten = [];
   try {
+    ten = (await fs.promises.readdir(dir)).filter((f) => f.endsWith(".json"));
+  } catch (e) {}
+  let so = 0;
+  let sot = 0;
+  let khop = 0;
+  await choRanh();
+  try {
+    for (const f of ten) {
+      const id = f.slice(0, -5);
+      const lan = docSo(id);
+      if (!lan.length) continue;
+      // sổ khớp folder: có goc trùng, hoặc (sổ cũ) phần lớn file đang nằm ở chỗ mới trong folder này
+      let hop = lan.some((x) => x.goc && path.resolve(x.goc) === root);
+      if (!hop && !lan.some((x) => x.goc)) {
+        const thu = lan.flatMap((x) => x.doi || []).slice(-30);
+        let co = 0;
+        for (const d of thu) if (await cho(path.join(root, d.moi))) co++;
+        hop = thu.length > 0 && co * 2 >= thu.length;
+      }
+      if (!hop) continue;
+      khop++;
+      const lai = [];
+      for (const x of lan.slice().reverse()) {
+        for (const d of (x.doi || []).slice().reverse()) {
+          if (String(d.cu).split("/").includes("..") || String(d.moi).split("/").includes("..")) continue;
+          const tu = path.join(root, d.moi);
+          const ve = path.join(root, d.cu);
+          if (!(await cho(tu)) || (await cho(ve))) {
+            sot++;
+            continue;
+          }
+          try {
+            await fs.promises.mkdir(path.dirname(ve), { recursive: true });
+            await fs.promises.rename(tu, ve);
+            lai.push({ cu: d.moi, moi: d.cu });
+          } catch (e) {
+            sot++;
+          }
+        }
+      }
+      so += lai.length;
+      if (lai.length) await baoDoi(id, lai).catch(() => {}); // sync đã gỡ: Kho không cần biết
+      try {
+        await fs.promises.unlink(soXep(id));
+      } catch (e) {}
+      await donRong(root, lai.map((d) => path.dirname(d.cu)));
+    }
+  } finally {
+    busy = false;
+  }
+  return { so, sot, khop, folder: path.basename(root) };
+}
+
+async function xepOp(op, id, thu, chon, win) {
+  try {
+    // chon: folder đã chọn sẵn trong hộp thoại của app con Kho (sub-hub); trang web không tự đưa đường dẫn được
+    if (op === "tra-cu") return { ok: true, ...(await traCu(chon, win)) };
     if (op === "xep") return { ok: true, ...(await xepMay(String(id), !!thu)) };
     if (op === "hoan-tac") return { ok: true, ...(await hoanTac(String(id))) };
     if (op === "so") return { ok: true, lan: docSo(String(id)).length };
@@ -635,7 +703,7 @@ function start() {
   // "Đồng bộ ngay" bấm trên chính máy này: quét luôn, không chờ lượt hỏi
   ipcMain.handle("pt:kho-now", (e) => (fromSite(e) ? now() : false));
   // xếp folder trên máy theo kệ / hoàn tác / số lần đã xếp
-  ipcMain.handle("pt:kho-xep", (e, op, id, thu) => (fromSite(e) ? xepOp(op, id, thu) : null));
+  ipcMain.handle("pt:kho-xep", (e, op, id, thu) => (fromSite(e) ? xepOp(op, id, thu, null, BrowserWindow.fromWebContents(e.sender)) : null));
   // tốc độ tải lên (nhe / vua / nhanh / max) + tạm dừng: đọc khi set rỗng
   ipcMain.handle("pt:kho-toc", (e, set) => (fromSite(e) ? tocOp(set) : null));
   // vừa mở app: quét 1 lượt (bắt thay đổi lúc app tắt)
