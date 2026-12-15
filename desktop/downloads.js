@@ -7,11 +7,112 @@ const HIDDEN = require("./hidden-wc");
 const path = require("path");
 const fs = require("fs");
 
+const variant = require("./variant.json");
+
 const items = new Map(); // id -> { item, path, name, wc }
 // Tải thẳng từ kho R2 (trang xin link ký sẵn rồi nhờ app tải): link R2 -> key file trong chat, để vẫn nhớ "file đã tải về máy"
 const pendingKeys = new Map(); // url -> key
 const uiReady = new Set(); // webContents id của các trang đã có ô thông báo tải file
 let seq = 0;
+
+// ===== Lịch sử tải về dùng chung (anh Nam 15/12) =====
+// Nút ⬇ Tải về ở Gallery / AI ClickOn / Kho mở bảng lịch sử. App chính và các app con (mỗi app 1 tiến trình riêng)
+// cùng ghi vào 1 file trong thư mục dữ liệu của app chính, nên tải ở AI ClickOn thì mở Kho cũng thấy.
+// Mỗi tiến trình theo dõi file đó và báo cho các trang của mình khi có thay đổi. Giữ 30 ngày, tối đa 300 file.
+const HIST_MAX = 300;
+const HIST_DAYS = 30;
+const histFile = () => path.join(app.getPath("appData"), variant.hubName || variant.name, "tai-ve-lich-su.json");
+function readHist() {
+  try {
+    const a = JSON.parse(fs.readFileSync(histFile(), "utf8"));
+    return Array.isArray(a) ? a.filter((x) => x && typeof x.id === "string") : [];
+  } catch {
+    return [];
+  }
+}
+function writeHist(list) {
+  const cut = Date.now() - HIST_DAYS * 864e5;
+  const keep = list.filter((x) => x.at > cut).slice(0, HIST_MAX);
+  try {
+    const f = histFile();
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    const tmp = `${f}.${process.pid}.tmp`; // ghi file tạm rồi đổi tên: tiến trình khác không đọc phải file ghi dở
+    fs.writeFileSync(tmp, JSON.stringify(keep));
+    fs.renameSync(tmp, f);
+  } catch {}
+}
+/** thêm (lên đầu) hoặc cập nhật 1 dòng lịch sử */
+function putHist(e) {
+  const list = readHist();
+  const i = list.findIndex((x) => x.id === e.id);
+  if (i >= 0) list[i] = { ...list[i], ...e };
+  else list.unshift(e);
+  writeHist(list);
+}
+/** app nào bấm tải: đoán theo trang đang mở */
+function appOf(wc) {
+  let u = "";
+  try {
+    u = wc && !wc.isDestroyed() ? wc.getURL() : "";
+  } catch {}
+  if (/\/aiclickon\b|\/ai-clickon\b/.test(u)) return "AI ClickOn";
+  if (/\/team\/kho\b/.test(u)) return "Kho";
+  if (/\/team\/galleries\b|\/gallery\//.test(u)) return "Gallery";
+  if (/canva\.com/.test(u)) return "Canva";
+  if (/dreamina|capcut/.test(u)) return "Dreamina";
+  if (/\/team\/artifact\b|\/p\//.test(u)) return "Artifact";
+  if (/\/team\/(tasks|tien-do|projects|calendar)\b/.test(u)) return "Công việc";
+  if (/\/quanly\b/.test(u)) return "Quản lý";
+  if (/pettaito\.com|localhost/.test(u)) return "Chat";
+  try {
+    return new URL(u).hostname.replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+}
+function alive(pid) {
+  if (!pid || pid === process.pid) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+/** danh sách cho trang: file đã xoá khỏi máy thì gắn gone; lượt đang tải mà app tải nó đã tắt -> lỗi */
+function histForPage() {
+  return readHist().map((x) => {
+    const live = items.get(x.id);
+    const o = { id: x.id, name: x.name, state: x.state, total: x.total || 0, received: x.received || 0, at: x.at, app: x.app || "", key: x.key || null, canRetry: !!x.url };
+    if (live && live.state === "progressing") {
+      o.received = live.item.getReceivedBytes();
+      o.total = live.item.getTotalBytes() || o.total;
+    } else if (x.state === "progressing" && !live && !alive(x.pid)) o.state = "interrupted";
+    if (o.state === "completed" && !(x.path && fs.existsSync(x.path))) o.gone = true;
+    return o;
+  });
+}
+let watching = false;
+let lastSent = "";
+function watchHist() {
+  if (watching) return;
+  watching = true;
+  // mỗi 1,5 giây nhìn giờ sửa của file (rẻ); đổi thì báo các trang của tiến trình này
+  fs.watchFile(histFile(), { interval: 1500 }, (cur, prev) => {
+    if (cur.mtimeMs === prev.mtimeMs) return;
+    const s = String(cur.mtimeMs);
+    if (s === lastSent) return;
+    lastSent = s;
+    for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("pt:download-hist-changed");
+  });
+}
+/** tìm 1 lượt tải theo id: đang có trong tiến trình này, hoặc trong lịch sử chung */
+function findPath(id) {
+  const d = items.get(String(id));
+  if (d) return { path: d.path, state: d.state };
+  const h = readHist().find((x) => x.id === String(id));
+  return h ? { path: h.path, state: h.state === "progressing" ? "interrupted" : h.state, url: h.url } : null;
+}
 
 /** tên file chưa có trong thư mục: "a.pdf" -> "a (1).pdf" -> "a (2).pdf"… */
 function uniquePath(dir, name) {
@@ -70,12 +171,16 @@ function notifyDone(d) {
 function setup(ses) {
   ses.on("will-download", (_e, item, wc) => {
     if (wc && HIDDEN.has(wc.id)) return; // cửa sổ chạy ẩn tự lo phần tải về
-    const id = String(++seq);
+    // id dùng chung giữa các app: giờ + số tiến trình + thứ tự
+    const id = `${Date.now().toString(36)}-${process.pid}-${++seq}`;
     const file = uniquePath(app.getPath("downloads"), item.getFilename());
     item.setSavePath(file);
     const d = { item, path: file, state: "progressing", wc, key: keyOf(item) };
     items.set(id, d);
-    send(id);
+    const chain = item.getURLChain?.() || [item.getURL()];
+    const url = chain.find((u) => /^https:\/\//.test(u)) || "";
+    putHist({ id, name: path.basename(file), path: file, state: "progressing", total: item.getTotalBytes(), at: Date.now(), app: appOf(wc), key: d.key, url, pid: process.pid });
+    send(id); // ghi lịch sử trước rồi mới báo trang: trang xin lại danh sách là đã có dòng này
     let last = 0;
     item.on("updated", (_ev, state) => {
       d.state = state === "interrupted" ? "interrupted" : "progressing";
@@ -86,6 +191,7 @@ function setup(ses) {
     });
     item.once("done", (_ev, state) => {
       d.state = state; // completed | cancelled | interrupted
+      putHist({ id, state, total: item.getTotalBytes() || item.getReceivedBytes(), received: item.getReceivedBytes() });
       send(id);
       if (state !== "completed") return;
       prepIcon(id, file); // làm sẵn ảnh thu nhỏ để kéo file ra ngoài
@@ -132,12 +238,29 @@ ipcMain.on("pt:download-ui", (e) => {
   wc.once("destroyed", () => uiReady.delete(wc.id));
 });
 ipcMain.on("pt:download-open", (_e, id) => {
-  const d = items.get(String(id));
-  if (d && d.state === "completed") shell.openPath(d.path);
+  const d = findPath(id);
+  if (d && d.state === "completed" && fs.existsSync(d.path)) shell.openPath(d.path);
 });
 ipcMain.on("pt:download-show", (_e, id) => {
-  const d = items.get(String(id));
-  if (d) d.state === "completed" ? shell.showItemInFolder(d.path) : shell.openPath(path.dirname(d.path));
+  const d = findPath(id);
+  if (!d || !d.path) return;
+  if (d.state === "completed" && fs.existsSync(d.path)) shell.showItemInFolder(d.path);
+  else shell.openPath(path.dirname(d.path));
+});
+// lịch sử chung: trang xin danh sách / theo dõi thay đổi / xoá dòng / tải lại
+ipcMain.handle("pt:download-hist", () => {
+  watchHist();
+  return histForPage();
+});
+ipcMain.on("pt:download-hist-watch", () => watchHist());
+ipcMain.on("pt:download-hist-remove", (_e, id) => {
+  // chỉ xoá dòng trong danh sách, không đụng tới file trên máy
+  if (id == null) writeHist(readHist().filter((x) => x.state === "progressing" && alive(x.pid)));
+  else writeHist(readHist().filter((x) => x.id !== String(id)));
+});
+ipcMain.on("pt:download-retry", (e, id) => {
+  const d = findPath(id);
+  if (d && d.url && /^https:\/\//.test(d.url)) e.sender.downloadURL(d.url);
 });
 ipcMain.on("pt:download-cancel", (_e, id) => {
   const d = items.get(String(id));
@@ -155,7 +278,7 @@ async function prepIcon(id, file) {
   dragIcons.set(id, img);
 }
 ipcMain.on("pt:download-drag", (e, id) => {
-  const d = items.get(String(id));
+  const d = findPath(id);
   if (!d || d.state !== "completed" || !fs.existsSync(d.path)) return;
   const icon = dragIcons.get(String(id)) || nativeImage.createFromPath(path.join(__dirname, "assets", "icon.png")).resize({ width: 64, height: 64 });
   e.sender.startDrag({ file: d.path, icon });

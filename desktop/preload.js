@@ -111,6 +111,19 @@ contextBridge.exposeInMainWorld("ptNative", {
   cancelDownload: (id) => ipcRenderer.send("pt:download-cancel", id),
   /** kéo file đã tải từ ô "Tải về gần đây" ra Finder / màn hình / app khác */
   dragDownload: (id) => ipcRenderer.send("pt:download-drag", id),
+  /** lịch sử tải về dùng chung mọi app (30 ngày): [{ id, name, state, total, received, at, app, key, canRetry, gone? }] */
+  listDownloads: () => ipcRenderer.invoke("pt:download-hist"),
+  /** lịch sử đổi (tải ở app khác, xoá dòng…): trang gọi lại listDownloads */
+  onDownloadHistory: (cb) => {
+    const f = () => cb();
+    ipcRenderer.on("pt:download-hist-changed", f);
+    ipcRenderer.send("pt:download-hist-watch");
+    return () => ipcRenderer.removeListener("pt:download-hist-changed", f);
+  },
+  /** xoá 1 dòng lịch sử (id) hoặc cả danh sách (null) — không xoá file trên máy */
+  removeDownload: (id) => ipcRenderer.send("pt:download-hist-remove", id ?? null),
+  /** tải lại 1 file trong lịch sử bằng link cũ */
+  retryDownload: (id) => ipcRenderer.send("pt:download-retry", id),
   /** file trong chat đã tải về máy (kiểu Viber): list = [{ key, name, size, thumb? }] -> { key: { name, thumb } } */
   localFiles: (list) => ipcRenderer.invoke("pt:local-files", list),
   openLocal: (key) => ipcRenderer.send("pt:local-open", key),
