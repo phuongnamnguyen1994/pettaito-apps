@@ -41,7 +41,7 @@ contextBridge.exposeInMainWorld("ptNative", {
   openViewer: (url) => ipcRenderer.send("pt:open-viewer", url),
   /** mở app lớn (vd AI ClickOn) ở cửa sổ rời, tách khỏi cửa sổ chat; trả về true nếu mở được */
   openAppWindow: (key, url) => ipcRenderer.invoke("pt:open-app-window", key, url),
-  appWindows: ["aiclickon", "vanphong", "kho", "tasks", "tiendo", "gallery", "calendar", "duan", "artifact"],
+  appWindows: ["aiclickon", "kho", "tasks", "tiendo", "gallery", "calendar", "duan", "artifact"],
   /** mở web công cụ (Dreamina, Google Flow, Canva) ở cửa sổ riêng, đăng nhập 1 lần là nhớ; trả về true nếu mở được */
   openWebTool: (key, url) => ipcRenderer.invoke("pt:open-web-tool", key, url),
   /** gửi ảnh sang Topaz Web / Canva: mở web đó và đặt sẵn ảnh vào trang; files = [{ name, bytes }] */
