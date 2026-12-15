@@ -6,6 +6,9 @@
 // Nhanh hơn (anh Nam 14/12): theo dõi thư mục (fs.watch) → có file mới là quét sau ~20 giây, không chờ lượt 5 phút;
 // gửi 2 file cùng lúc, mỗi file 4 đoạn song song; từng file lên xong là đưa vào Kho ngay.
 // An toàn: chỉ quét thư mục người dùng tự chọn qua hộp thoại của app trên chính máy này (lưu ở userData).
+// "Về máy" (anh Nam 15/12): kho_sync.chieu = 've' → tải file của 1 kệ (các ngăn đã chọn) về folder <Ngăn>/<tên gốc>,
+// 5 phút / bấm "Đồng bộ ngay". Kho đổi file thì chép đè, file trên máy người dùng đã sửa thì để yên, xoá trong Kho thì máy vẫn giữ.
+// Dùng chung giới hạn tốc độ với chiều lên. Folder "Về máy" không bao giờ bị quét để up lên (tránh vòng lặp).
 const { app, dialog, ipcMain, BrowserWindow, session, net } = require("electron");
 const fs = require("fs");
 const os = require("os");
@@ -331,6 +334,107 @@ async function scan(s, root) {
   console.log("kho-sync", s.id, line, `${Math.round((Date.now() - t0) / 1000)}s`);
 }
 
+/** 2 thư mục trùng hoặc lồng nhau */
+function longNhau(a, b) {
+  const x = path.resolve(a) + path.sep;
+  const y = path.resolve(b) + path.sep;
+  return x.startsWith(y) || y.startsWith(x);
+}
+
+// ---------- "Về máy": Kho → folder trên máy ----------
+function soVe(id) {
+  return path.join(app.getPath("userData"), "kho-ve", `${String(id).replace(/[^\w-]/g, "")}.json`);
+}
+/** tải 1 file của Kho về đường dẫn dest (ghi ra file tạm rồi đổi tên), theo giới hạn tốc độ */
+async function taiVe(key, dest) {
+  const url = `/api/files/${String(key).split("/").map(encodeURIComponent).join("/")}?download=1`;
+  const res = await api(url);
+  if (!res.ok || !res.body) throw new Error(`Tải lỗi ${res.status}`);
+  await fs.promises.mkdir(path.dirname(dest), { recursive: true });
+  const tmp = `${dest}.kho-tai`;
+  const fh = await fs.promises.open(tmp, "w");
+  try {
+    const rd = res.body.getReader();
+    for (;;) {
+      const { done, value } = await rd.read();
+      if (done) break;
+      await xin(value.length);
+      await fh.write(value);
+    }
+  } catch (e) {
+    await fh.close().catch(() => {});
+    await fs.promises.unlink(tmp).catch(() => {});
+    throw e;
+  }
+  await fh.close();
+  await fs.promises.rename(tmp, dest);
+  return fs.statSync(dest);
+}
+async function veMay(s, root) {
+  if (!fs.existsSync(root)) {
+    await setState(s.id, { loi: "Không thấy thư mục này trên máy", trang_thai: null, can_quet: false, quet_luc: new Date().toISOString() });
+    return;
+  }
+  await setState(s.id, { trang_thai: "Đang xem file mới trong Kho…", loi: null });
+  const r = await api(`/api/kho?ve=${encodeURIComponent(s.id)}`);
+  if (!r.ok) throw new Error(`Không đọc được Kho (${r.status})`);
+  const files = (await r.json()).files || [];
+  let so = {};
+  try {
+    so = JSON.parse(fs.readFileSync(soVe(s.id), "utf8")) || {};
+  } catch (e) {}
+  const luu = () => {
+    try {
+      fs.mkdirSync(path.dirname(soVe(s.id)), { recursive: true });
+      fs.writeFileSync(soVe(s.id), JSON.stringify(so));
+    } catch (e) {}
+  };
+  const goc = path.resolve(root) + path.sep;
+  let moi = 0;
+  let de = 0;
+  let giu = 0;
+  let loi = null;
+  let i = 0;
+  for (const f of files) {
+    i++;
+    const dest = path.resolve(root, String(f.path || ""));
+    if (!dest.startsWith(goc)) continue; // không ghi ra ngoài folder đã chọn
+    const cu = so[f.id];
+    let st = null;
+    try {
+      st = fs.statSync(dest);
+    } catch (e) {}
+    if (cu && cu.key === f.key && st && st.size === cu.size) continue; // đã có, không đổi
+    if (st && !cu) {
+      // file có sẵn trên máy (không phải app tải về): trùng dung lượng thì nhận luôn, khác thì để yên
+      if (st.size === f.size) so[f.id] = { key: f.key, size: st.size, mtime: st.mtimeMs, path: f.path };
+      else giu++;
+      continue;
+    }
+    if (st && cu && Math.abs(st.mtimeMs - cu.mtime) > 2000) {
+      giu++; // người dùng đã sửa file trên máy: để yên
+      continue;
+    }
+    try {
+      void setState(s.id, { trang_thai: `Đang tải về ${i}/${files.length}: ${path.basename(dest)}` });
+      const t = await taiVe(f.key, dest);
+      so[f.id] = { key: f.key, size: t.size, mtime: t.mtimeMs, path: f.path };
+      if (cu) de++;
+      else moi++;
+      luu();
+    } catch (e) {
+      loi = `${path.basename(dest)}: ${e && e.message ? e.message : e}`;
+    }
+  }
+  luu();
+  const at = new Date();
+  const hh = at.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+  const viec = [moi ? `về ${moi} file mới` : "", de ? `cập nhật ${de} file` : ""].filter(Boolean).join(", ");
+  const line = `${hh}: ${viec || "không có gì mới"}`;
+  await setState(s.id, { quet_luc: at.toISOString(), can_quet: false, trang_thai: giu ? `${line} · ${giu} file trên máy đã sửa nên để yên` : line, loi });
+  lastScan.set(s.id, Date.now());
+}
+
 /** quét sớm hơn lượt thường (sau khi thư mục có thay đổi) */
 function later(ms) {
   clearTimeout(soon);
@@ -403,13 +507,31 @@ async function tick(force) {
   let next = TICK_MS;
   try {
     const c = cfg();
-    const r = await api(`/api/kho?may=${encodeURIComponent(c.device)}`);
+    const r = await api(`/api/kho?may=${encodeURIComponent(c.device)}&v=2`);
     if (r.status === 401) next = 3 * TICK_MS;
     else if (r.ok) {
       const { syncs } = await r.json();
+      const veRoots = (syncs || []).filter((x) => x.chieu === "ve").map((x) => x.nguon);
       for (const s of syncs || []) {
         const root = c.dirs.find((d) => d === s.nguon); // chỉ thư mục tự chọn trên máy này
         if (!root) continue;
+        if (s.chieu === "ve") {
+          const lastV = lastScan.get(s.id) || 0;
+          if (!(force || s.can_quet || !lastV || (s.tu_dong && Date.now() - lastV >= EVERY_MS))) continue;
+          if (!force && !s.can_quet && !(await mangDuocPhep())) continue;
+          try {
+            await veMay(s, root);
+          } catch (e) {
+            lastScan.set(s.id, Date.now());
+            await setState(s.id, { loi: String(e && e.message ? e.message : e).slice(0, 200), trang_thai: null, can_quet: false });
+          }
+          continue;
+        }
+        // folder lên Kho mà chứa / nằm trong folder "Về máy": không quét (file vừa tải về sẽ bị up lại)
+        if (veRoots.some((v) => longNhau(v, root))) {
+          void setState(s.id, { loi: "Folder này chứa / nằm trong folder Về máy, không quét để tránh up lại", trang_thai: null, can_quet: false });
+          continue;
+        }
         watch(root);
         const last = lastScan.get(s.id) || 0;
         const changed = s.tu_dong && dirty.has(root);
