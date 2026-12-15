@@ -404,6 +404,21 @@ async function veMay(s, root) {
     try {
       st = fs.statSync(dest);
     } catch (e) {}
+    // Kho đổi chỗ file (gắn KV / Round / Master, anh Nam 15/12): dời file cũ trên máy sang chỗ mới, khỏi tải lại
+    if (cu && cu.path && cu.path !== f.path && !st) {
+      const cuAbs = path.resolve(root, String(cu.path));
+      try {
+        const c = cuAbs.startsWith(goc) ? fs.statSync(cuAbs) : null;
+        if (c && c.isFile() && c.size === cu.size && Math.abs(c.mtimeMs - cu.mtime) <= 2000) {
+          fs.mkdirSync(path.dirname(dest), { recursive: true });
+          fs.renameSync(cuAbs, dest);
+          st = fs.statSync(dest);
+          so[f.id] = { ...cu, path: f.path, mtime: st.mtimeMs };
+          luu();
+          continue;
+        }
+      } catch (e) {}
+    }
     if (cu && cu.key === f.key && st && st.size === cu.size) continue; // đã có, không đổi
     if (st && !cu) {
       // file có sẵn trên máy (không phải app tải về): trùng dung lượng thì nhận luôn, khác thì để yên
