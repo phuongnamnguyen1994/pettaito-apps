@@ -3,7 +3,7 @@
 // tự bấm Creative Upscaler (Bloom 2 + độ sáng tạo, 18/12) hoặc Standard Upscaler + model + scale, chờ xong, tải ảnh rồi gửi lên -> ảnh thành node mới trên canvas AI ClickOn.
 // Dùng gói Topaz Web anh đã đăng nhập trong app (ngăn persist:web-topaz), không tốn credit Topaz API.
 // Chạy ở nơi giữ đăng nhập Topaz: app con "Topaz Web" trên Mac (chạy nền, không icon Dock), các máy khác thì app chính.
-const { BrowserWindow, session, app } = require("electron");
+const { BrowserWindow, session, app, nativeImage } = require("electron");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
@@ -42,12 +42,13 @@ function schedule(ms) {
 
 // Canva chạy SONG SONG tối đa 3 cửa sổ ẩn (anh Nam 14/12: giao 2 việc / nhiều ô thì mở cùng lúc);
 // Topaz và Evoto vẫn 1 việc một lúc (Topaz Web tính credit, Evoto dùng chung 1 thư mục tự xử lý)
-const SLOTS = { canva: 3, topaz: 1, evoto: 1 };
-const running = { canva: 0, topaz: 0, evoto: 0 };
-const NAME = { canva: "Canva", evoto: "Evoto", topaz: "Topaz Web" };
+// cato = cắt ô ảnh quá 100 triệu điểm ảnh ngay trên Mac (máy chủ Cloudflare không đọc nổi ảnh cỡ đó), 1 việc một lúc
+const SLOTS = { canva: 3, topaz: 1, evoto: 1, cato: 1 };
+const running = { canva: 0, topaz: 0, evoto: 0, cato: 0 };
+const NAME = { canva: "Canva", evoto: "Evoto", topaz: "Topaz Web", cato: "cắt ô" };
 
 function freeTools() {
-  const all = ["topaz", "canva"].concat(evoto.available() ? ["evoto"] : []);
+  const all = ["topaz", "canva", "cato"].concat(evoto.available() ? ["evoto"] : []);
   return all.filter((t) => running[t] < SLOTS[t]);
 }
 
@@ -68,7 +69,7 @@ async function tick() {
       else if (r.ok) {
         const { job } = await r.json();
         if (job && job.id) {
-          const tool = job.tool === "canva" || job.tool === "evoto" ? job.tool : "topaz";
+          const tool = job.tool === "canva" || job.tool === "evoto" || job.tool === "cato" ? job.tool : "topaz";
           running[tool]++;
           // ô của ảnh lớn ("<tên>-o1", "-o2"…): nhận luôn các ô cùng ảnh, cùng cài đặt để gửi Topaz 1 lượt
           const lo = [job];
@@ -87,7 +88,7 @@ async function tick() {
           }
           (async () => {
             try {
-              await (tool === "canva" ? runCanva(job) : tool === "evoto" ? evoto.run(job, api, report) : lo.length > 1 ? runLo(lo) : run(job));
+              await (tool === "cato" ? runCat(job) : tool === "canva" ? runCanva(job) : tool === "evoto" ? evoto.run(job, api, report) : lo.length > 1 ? runLo(lo) : run(job));
             } catch (e) {
               for (const j of lo) await report(j.id, { error: `App ClickOn lỗi khi chạy ${NAME[tool]}: ${e && e.message ? e.message : e}` });
             }
@@ -650,6 +651,33 @@ async function runCanva(job) {
     if (!w.isDestroyed()) w.destroy();
     fs.rm(tmpDir, { recursive: true, force: true }, () => {});
   }
+}
+
+// Ảnh quá 100 triệu điểm ảnh (vd 11648×8736, anh Nam 18/12): Cloudflare không cắt ô nổi, nên app cắt ô trên Mac
+// đúng vị trí máy chủ chia (job.o: [{ id, r: [x, y, w, h] }]), mỗi ô JPEG 95 gửi lên (o=1); đủ ô thì máy chủ giao Canva từng ô như thường
+async function runCat(job) {
+  await report(job.id, { step: "app đang tải ảnh gốc để cắt ô" });
+  const sr = await api(`?src=${encodeURIComponent(job.id)}`);
+  if (!sr.ok) return report(job.id, { error: "App không tải được ảnh gốc từ pettaito.com để cắt ô" });
+  let img = nativeImage.createFromBuffer(Buffer.from(await sr.arrayBuffer()));
+  if (img.isEmpty()) return report(job.id, { error: "App ClickOn không đọc được ảnh gốc để cắt ô (chỉ đọc JPG / PNG): anh xuất ảnh sang JPG hoặc PNG rồi chạy lại" });
+  const sz = img.getSize();
+  if (job.W && job.H && (sz.width !== job.W || sz.height !== job.H))
+    return report(job.id, { error: `App đọc ảnh ra ${sz.width}×${sz.height}, khác cỡ máy chủ đọc ${job.W}×${job.H}: chưa cắt ô` });
+  const o = Array.isArray(job.o) ? job.o : [];
+  for (let i = 0; i < o.length; i++) {
+    const [x, y, width, height] = o[i].r;
+    await report(job.id, { step: `app ClickOn đang cắt ô ${i + 1}/${o.length} trên Mac` });
+    const jpg = img.crop({ x, y, width, height }).toJPEG(95);
+    if (!jpg || !jpg.length) return report(job.id, { error: `App cắt ô ${i + 1} ra ảnh rỗng` });
+    let ok = false;
+    for (let k = 0; k < 3 && !ok; k++) {
+      ok = await report(o[i].id, { o: 1 }, { bytes: jpg, type: "image/jpeg", name: `${job.name}-o${i + 1}.jpg` });
+      if (!ok) await sleep(3000);
+    }
+    if (!ok) return report(job.id, { error: `Gửi ô ${i + 1}/${o.length} lên pettaito.com thất bại` });
+  }
+  img = null;
 }
 
 /** bật vòng hỏi việc (gọi 1 lần, sau khi app đã sẵn sàng + có đăng nhập pettaito.com) */
