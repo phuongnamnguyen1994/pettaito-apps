@@ -70,11 +70,33 @@ async function tick() {
         if (job && job.id) {
           const tool = job.tool === "canva" || job.tool === "evoto" ? job.tool : "topaz";
           running[tool]++;
+          // ô của ảnh lớn ("<tên>-o1", "-o2"…): nhận luôn các ô cùng ảnh, cùng cài đặt để gửi Topaz 1 lượt
+          const lo = [job];
+          const sau = [];
+          if (tool === "topaz" && O_RE.test(job.name || "")) {
+            for (let i = 0; i < LO_MAX - 1; i++) {
+              const r2 = await api(`?claim=1&tools=topaz,canva,bloom&full=canva`).catch(() => null);
+              const j2 = r2 && r2.ok ? (await r2.json().catch(() => ({}))).job : null;
+              if (!j2 || !j2.id) break;
+              if (cungLo(job, j2)) lo.push(j2);
+              else {
+                sau.push(j2); // việc khác lỡ nhận: chạy ngay sau lô này
+                break;
+              }
+            }
+          }
           (async () => {
             try {
-              await (tool === "canva" ? runCanva(job) : tool === "evoto" ? evoto.run(job, api, report) : run(job));
+              await (tool === "canva" ? runCanva(job) : tool === "evoto" ? evoto.run(job, api, report) : lo.length > 1 ? runLo(lo) : run(job));
             } catch (e) {
-              await report(job.id, { error: `App ClickOn lỗi khi chạy ${NAME[tool]}: ${e && e.message ? e.message : e}` });
+              for (const j of lo) await report(j.id, { error: `App ClickOn lỗi khi chạy ${NAME[tool]}: ${e && e.message ? e.message : e}` });
+            }
+            for (const j of sau) {
+              try {
+                await (j.tool === "evoto" ? evoto.run(j, api, report) : j.tool === "canva" ? runCanva(j) : run(j));
+              } catch (e) {
+                await report(j.id, { error: `App ClickOn lỗi: ${e && e.message ? e.message : e}` });
+              }
             }
             running[tool]--;
             schedule(300); // xong 1 việc: hỏi việc kế ngay
@@ -110,11 +132,13 @@ const HELPERS = `
 const UPLOAD = `(async (F) => {${HELPERS}
   const inp = await until(() => [...document.querySelectorAll('input[type=file]')].find((i) => /image/.test(i.accept || '')), 10000);
   if (!inp) return 'loi|Không thấy ô chọn ảnh của Topaz Web';
-  const file = new File([Uint8Array.from(atob(F.b64), (c) => c.charCodeAt(0))], F.name, { type: F.type });
-  const d = new DataTransfer(); d.items.add(file);
+  const d = new DataTransfer();
+  for (const f of Array.isArray(F) ? F : [F]) d.items.add(new File([Uint8Array.from(atob(f.b64), (c) => c.charCodeAt(0))], f.name, { type: f.type }));
   inp.files = d.files; inp.dispatchEvent(new Event('input', { bubbles: true })); inp.dispatchEvent(new Event('change', { bubbles: true }));
   const sub = await until(() => { const b = $('[data-testid=submit-button]'); return b && !b.disabled ? b : null; }, 180000);
   if (!sub) return 'loi|Topaz Web không nhận ảnh (tải ảnh lên quá 3 phút)';
+  // nhiều ảnh: chờ thêm cho Topaz nhận đủ rồi soát lại nút chạy
+  if (d.files.length > 1) { await sleep(4000); if (!(await until(() => { const b = $('[data-testid=submit-button]'); return b && !b.disabled ? b : null; }, 120000))) return 'loi|Topaz Web không nhận đủ ảnh'; }
   return 'ok';
 })`;
 // toạ độ giữa 1 nút (để bấm thật); null nếu không thấy / bị ẩn
@@ -148,6 +172,31 @@ const DOWNLOAD = `(async () => {${HELPERS}
   const c = [...document.querySelectorAll('[role=dialog] button, [role=menu] [role=menuitem], [role=menu] button')].find((x) => /download|png|original/i.test(x.innerText || ''));
   if (c) { press(c); return 'dialog'; }
   return 'ok';
+})`;
+
+// 18/12 (anh Nam: "anh cần làm nhanh, nhanh như cách a làm thủ công"): các ô của 1 ảnh lớn gửi Topaz CÙNG 1 LƯỢT
+// (Topaz chạy song song), lấy kết quả từng ô qua sổ việc của Topaz (/api/transactions/feed: file_name "<tên ô>-bloom-2.png" + output_file_id)
+const FEED = `(async (names, since) => {
+  const f = await fetch('/api/transactions/feed', { cache: 'no-store' }).then((r) => r.json());
+  const out = {};
+  (function walk(o) {
+    if (Array.isArray(o)) return o.forEach(walk);
+    if (!o || typeof o !== 'object') return;
+    if (typeof o.file_name === 'string' && (!o.created_at || Date.parse(o.created_at) >= since))
+      for (const n of names) if (o.file_name.startsWith(n + '-')) {
+        const cur = out[n];
+        const st = String(o.status || '');
+        if (!cur || (o.output_file_id && !cur.id)) out[n] = { st, id: o.output_file_id || null, fn: o.file_name };
+      }
+    Object.values(o).forEach(walk);
+  })(f);
+  return out;
+})`;
+const GET_OUT = `(async (id, fn) => {
+  const b = await fetch('/api/files/' + id, { cache: 'no-store' }).then((r) => (r.ok ? r.blob() : null));
+  if (!b || !b.size) return 'loi';
+  const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = fn; document.body.appendChild(a); a.click(); a.remove();
+  return 'ok|' + b.size;
 })`;
 
 const MODEL_NAME = { standard: "Standard", high_fidelity: "High Fidelity", cgi: "CGI", natural: "Natural Enhance", low_resolution: "Low Resolution", bloom_2: "Bloom 2", precision: "Precision", redefine: "Redefine", realism: "Realism", bloom: "Bloom" };
@@ -206,7 +255,7 @@ async function setupTopaz(wc, job) {
   // chọn tab trước khi đưa ảnh vào (đổi tab sau có thể làm mất ảnh)
   await realClick(wc, `[data-testid=${tab}]`);
   await sleep(600);
-  const r = String(await wc.executeJavaScript(`${UPLOAD}(${JSON.stringify(job.__file)})`, true));
+  const r = String(await wc.executeJavaScript(`${UPLOAD}(${JSON.stringify(job.__files || job.__file)})`, true));
   if (r.startsWith("loi|")) return { err: r.slice(4) };
   if (creative) {
     want["param-creative-model"] = await pickParam(wc, "param-creative-model", [CREATIVE_OPT[job.model]], MODEL_NAME[job.model]);
@@ -329,6 +378,148 @@ async function run(job) {
     if (!w.isDestroyed()) w.destroy();
     fs.rm(tmpDir, { recursive: true, force: true }, () => {});
   }
+}
+
+/* -------- nhiều ô của 1 ảnh lớn: 1 lượt Topaz -------- */
+const O_RE = /-o\d+$/;
+const LO_MAX = 6; // Topaz Web nhận 6 ảnh 1 lượt (thử 15/12)
+function cungLo(a, b) {
+  return (
+    (b.tool || "topaz") === "topaz" &&
+    String(b.name || "").replace(O_RE, "") === String(a.name || "").replace(O_RE, "") &&
+    O_RE.test(b.name || "") &&
+    b.model === a.model &&
+    Number(b.scale) === Number(a.scale) &&
+    (b.creativity || "") === (a.creativity || "") &&
+    (b.color ?? null) === (a.color ?? null) &&
+    (b.face ?? null) === (a.face ?? null)
+  );
+}
+
+/** chờ 1 file tải về từ cửa sổ wc (đặt trước khi bấm tải) */
+function choTai(wc, dir, ms) {
+  return new Promise((resolve) => {
+    const ses = session.fromPartition("persist:web-topaz");
+    const on = (_e, item, from) => {
+      if (!from || from.id !== wc.id) return;
+      ses.removeListener("will-download", on);
+      const fp = path.join(dir, item.getFilename() || `topaz-${Date.now()}.png`);
+      item.setSavePath(fp);
+      item.once("done", (_ev, state) => resolve(state === "completed" ? fp : null));
+    };
+    ses.on("will-download", on);
+    setTimeout(() => {
+      ses.removeListener("will-download", on);
+      resolve(null);
+    }, ms);
+  });
+}
+
+async function runLo(jobs) {
+  const t0 = Date.now();
+  const n = jobs.length;
+  const all = (step) => Promise.all(jobs.map((j) => report(j.id, { step })));
+  await all(`đang tải ảnh gốc (${n} ô gửi Topaz 1 lượt)`);
+  const files = [];
+  for (const j of jobs) {
+    const sr = await api(`?src=${encodeURIComponent(j.id)}`);
+    if (!sr.ok) {
+      for (const x of jobs) await report(x.id, { error: "App không tải được ảnh gốc từ pettaito.com" });
+      return;
+    }
+    const type = (sr.headers.get("content-type") || "image/png").split(";")[0];
+    const ext = type === "image/jpeg" ? "jpg" : type === "image/webp" ? "webp" : "png";
+    const base = String(j.name || "anh").replace(/[\\/:*?"<>|]+/g, "-");
+    files.push({ b64: Buffer.from(await sr.arrayBuffer()).toString("base64"), name: `${base}.${ext}`, type, base });
+  }
+
+  webTools.sessionFor("topaz");
+  const w = new BrowserWindow({ show: false, width: 1440, height: 960, webPreferences: { partition: "persist:web-topaz", backgroundThrottling: false, spellcheck: false } });
+  const wc = w.webContents;
+  HIDDEN.add(wc.id);
+  wc.setAudioMuted(true);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pt-tzw-"));
+  const xong = new Set();
+  let leTung = false; // lô không chạy được -> chạy lại từng ô như cũ
+  const lam = async () => {
+    await all("đang mở Topaz Web ẩn");
+    await w.loadURL("https://app.topazlabs.com/").catch(() => {});
+    if (webTools.isLogin(wc.getURL())) {
+      for (const j of jobs) {
+        xong.add(j.id);
+        await report(j.id, { error: "Topaz Web trong app ClickOn chưa đăng nhập: anh mở Topaz Web (icon trên Dock) đăng nhập 1 lần, rồi giao lại" });
+      }
+      return;
+    }
+    for (let i = 0; i < 40; i++) {
+      if (await wc.executeJavaScript(`!!document.querySelector('[data-testid=workflow-tab-standard-upscaler]')`, true).catch(() => false)) break;
+      await sleep(1000);
+    }
+    const job = { ...jobs[0], __files: files.map(({ b64, name, type }) => ({ b64, name, type })) };
+    const set = await setupTopaz(wc, job);
+    if (set.err || !set.ok) {
+      leTung = true;
+      return;
+    }
+    const since = Date.now() - 90_000;
+    const r2 = String(await wc.executeJavaScript(`${SUBMIT}()`, true));
+    if (!r2.startsWith("ok")) {
+      leTung = true;
+      return;
+    }
+    await all(`Topaz Web đang upscale ${set.name} (${n} ô 1 lượt)`);
+    const names = files.map((f) => f.base);
+    let lastStep = Date.now();
+    let doneAt = 0;
+    while (Date.now() - t0 < MAX_RUN_MS && xong.size < n) {
+      await sleep(4000);
+      const fd = await wc.executeJavaScript(`${FEED}(${JSON.stringify(names)}, ${since})`, true).catch(() => null);
+      if (!fd) continue;
+      for (let i = 0; i < n; i++) {
+        const j = jobs[i];
+        const it = fd[names[i]];
+        if (xong.has(j.id) || !it) continue;
+        if (/fail|error/i.test(it.st)) {
+          xong.add(j.id);
+          await report(j.id, { error: `Topaz Web báo lỗi ô ${names[i]}: ${it.st}` });
+          continue;
+        }
+        if (!it.id || !/complete/i.test(it.st)) continue;
+        // tải kết quả ô này rồi gửi lên ngay
+        const got = choTai(wc, tmpDir, 10 * 60_000);
+        const g = String(await wc.executeJavaScript(`${GET_OUT}(${JSON.stringify(it.id)}, ${JSON.stringify(it.fn)})`, true).catch(() => "loi"));
+        if (!g.startsWith("ok")) continue; // lần sau thử lại
+        const fp = await got;
+        if (!fp) continue;
+        const out = fs.readFileSync(fp);
+        const otype = /\.jpe?g$/i.test(fp) ? "image/jpeg" : "image/png";
+        xong.add(j.id);
+        if (!(await report(j.id, {}, { bytes: out, type: otype, name: path.basename(fp) }))) await report(j.id, { error: "Gửi ảnh kết quả lên pettaito.com thất bại" });
+      }
+      const st = await wc.executeJavaScript(STATE, true).catch(() => null);
+      if (st && st.fail) break;
+      if (st && st.done && !doneAt) doneAt = Date.now();
+      if (doneAt && Date.now() - doneAt > 90_000) break; // trang báo xong hết mà sổ việc thiếu ô: các ô thiếu chạy lại từng ô
+      if (Date.now() - lastStep > 30_000) {
+        lastStep = Date.now();
+        for (const j of jobs) if (!xong.has(j.id)) await report(j.id, { step: `Topaz Web đang upscale ${set.name} (${n} ô 1 lượt, xong ${xong.size}/${n})` });
+      }
+    }
+  };
+  try {
+    await lam();
+  } finally {
+    try {
+      if (!wc.isDestroyed() && wc.debugger.isAttached()) wc.debugger.detach();
+    } catch {
+      /* đã đóng */
+    }
+    HIDDEN.delete(wc.id);
+    if (!w.isDestroyed()) w.destroy();
+    fs.rm(tmpDir, { recursive: true, force: true }, () => {});
+  }
+  // ô nào lô không làm được: chạy lại từng ô như cách cũ (chậm hơn nhưng chắc)
+  for (const j of jobs) if (leTung || !xong.has(j.id)) await run(j);
 }
 
 /* -------- Canva tách nền (canva.com/features/background-remover) chạy ẩn -------- */
