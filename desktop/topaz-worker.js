@@ -1,6 +1,6 @@
 // Topaz Web + Canva tách nền chạy ẨN (anh Nam 13/12): Claude / Văn Phòng xếp việc upscale trên pettaito.com,
 // app này hỏi việc mỗi ~10 giây, mở app.topazlabs.com trong cửa sổ KHÔNG hiện (không đụng màn hình, chuột của anh),
-// tự bấm Standard Upscaler + model + scale, chờ xong, tải ảnh rồi gửi lên -> ảnh thành node mới trên canvas AI ClickOn.
+// tự bấm Creative Upscaler (Bloom 2 + độ sáng tạo, 18/12) hoặc Standard Upscaler + model + scale, chờ xong, tải ảnh rồi gửi lên -> ảnh thành node mới trên canvas AI ClickOn.
 // Dùng gói Topaz Web anh đã đăng nhập trong app (ngăn persist:web-topaz), không tốn credit Topaz API.
 // Chạy ở nơi giữ đăng nhập Topaz: app con "Topaz Web" trên Mac (chạy nền, không icon Dock), các máy khác thì app chính.
 const { BrowserWindow, session, app } = require("electron");
@@ -62,7 +62,7 @@ async function tick() {
     else {
       // báo web app này còn nhận được những gì (app cũ không báo thì web không giao việc Canva / Evoto).
       // Lưu ý: luôn báo "canva" khi máy có Canva (kể cả đang đầy chỗ) để web không tưởng app cũ mà huỷ việc Canva
-      const tools = free.includes("canva") ? free : free.concat(["canva"]);
+      const tools = (free.includes("canva") ? free : free.concat(["canva"])).concat(free.includes("topaz") ? ["bloom"] : []);
       const r = await api(`?claim=1&tools=${tools.join(",")}${free.includes("canva") ? "" : "&full=canva"}`);
       if (r.status === 401) next = 60_000; // chưa đăng nhập pettaito.com -> hỏi thưa
       else if (r.ok) {
@@ -99,10 +99,15 @@ const HELPERS = `
   const press = (el) => { for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) el.dispatchEvent(new (t.startsWith('pointer') ? PointerEvent : MouseEvent)(t, { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' })); el.click(); };
   const esc = () => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
 `;
-const START = `(async (F, M, S, FACE) => {${HELPERS}
-  const tab = await until(() => $('[data-testid=workflow-tab-standard-upscaler]'), 40000);
-  if (!tab) return 'loi|Không thấy trang Topaz Web (chưa đăng nhập hoặc Topaz đổi giao diện)';
-  press(tab); await sleep(900);
+// 18/12: menu chọn model / scale của Topaz Web CHỈ mở khi có cú bấm thật (sự kiện isTrusted), nên bấm giả bằng JS
+// không mở được -> lỗi "Không chọn được High Fidelity 2x (đang hiện Standard | 1)". Giờ: mở menu bằng cú bấm thật
+// (Chrome DevTools Protocol, chạy được cả trong cửa sổ ẩn, không đụng chuột thật của anh), rồi chọn mục trong menu bằng JS.
+// Mã nút (data-testid) soi trên app.topazlabs.com ngày 18/12:
+//  tab: workflow-tab-creative-upscaler / workflow-tab-standard-upscaler
+//  Creative: param-creative-model (option standard=Bloom, bloom_2, realism, redefine, precision), param-scale (1x 2x 4x 6x),
+//            param-creativity-strength (subtle low medium high max), param-outputs (1–4), param-color-preservation, param-face-recovery
+//  Standard: param-select-model (standard high_fidelity cgi natural low_resolution), param-scale (1x…8x), param-face-recovery
+const UPLOAD = `(async (F) => {${HELPERS}
   const inp = await until(() => [...document.querySelectorAll('input[type=file]')].find((i) => /image/.test(i.accept || '')), 10000);
   if (!inp) return 'loi|Không thấy ô chọn ảnh của Topaz Web';
   const file = new File([Uint8Array.from(atob(F.b64), (c) => c.charCodeAt(0))], F.name, { type: F.type });
@@ -110,31 +115,25 @@ const START = `(async (F, M, S, FACE) => {${HELPERS}
   inp.files = d.files; inp.dispatchEvent(new Event('input', { bubbles: true })); inp.dispatchEvent(new Event('change', { bubbles: true }));
   const sub = await until(() => { const b = $('[data-testid=submit-button]'); return b && !b.disabled ? b : null; }, 180000);
   if (!sub) return 'loi|Topaz Web không nhận ảnh (tải ảnh lên quá 3 phút)';
-  const pick = async (param, opt) => {
-    const p = $('[data-testid=' + param + ']'); if (!p) return false;
-    press(p);
-    const o = await until(() => $('[data-testid=' + opt + ']'), 5000);
-    if (o) press(o);
-    await sleep(500); if ($('[data-testid=' + opt + ']')) { esc(); await sleep(300); }
-    return !!o;
-  };
-  await pick('param-select-model', 'param-option-' + M);
-  await pick('param-scale', 'param-option-' + S + 'x');
-  if (FACE !== null) {
-    const f = $('[data-testid=param-face-recovery]');
-    if (f && /\\bon\\b/i.test(f.innerText) !== FACE) {
-      press(f); await sleep(500);
-      const o = $('[data-testid=param-option-' + (FACE ? 'on' : 'off') + ']'); if (o) { press(o); await sleep(400); }
-      if (document.querySelector('[data-testid^=param-option-]')) esc();
-    }
-  }
-  await sleep(400);
-  const lab = ($('[data-testid=param-select-model]')?.innerText || '').trim() + ' | ' + ($('[data-testid=param-scale]')?.innerText || '').trim();
-  return 'chon|' + lab;
+  return 'ok';
+})`;
+// toạ độ giữa 1 nút (để bấm thật); null nếu không thấy / bị ẩn
+const RECT = (sel) => `(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; e.scrollIntoView({ block: 'center', inline: 'center' }); const r = e.getBoundingClientRect(); if (!r.width || !r.height) return null; return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`;
+// chữ trên các chip cài đặt (thanh dưới)
+const LABELS = `(() => { const o = {}; for (const e of document.querySelectorAll('[data-testid^=param-]')) if (!/^param-(option|popup)/.test(e.dataset.testid)) o[e.dataset.testid] = (e.innerText || '').trim(); return o; })()`;
+// menu đang mở có mục này không -> bấm (bấm JS được khi menu đã mở)
+const PICK = `(async (ids) => {${HELPERS}
+  for (const id of ids) { const o = $('[data-testid=param-option-' + id + ']'); if (o) { press(o); await sleep(500); return 'ok|' + id; } }
+  return 'none|' + [...document.querySelectorAll('[data-testid^=param-option-]')].map((x) => x.dataset.testid.slice(13)).join(',');
 })`;
 const SUBMIT = `(async () => {${HELPERS}
   const b = $('[data-testid=submit-button]'); if (!b || b.disabled) return 'loi|Nút chạy của Topaz Web đang khoá';
-  press(b); return 'ok';
+  press(b); await sleep(1500);
+  // Topaz còn đang tính credit thì hỏi "Proceed without final credit estimates": gói tháng không trừ credit, bấm Submit anyway
+  const seen = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const go = [...document.querySelectorAll('[data-testid=modal-confirm-button]')].find((x) => seen(x) && /submit anyway/i.test(x.innerText || ''));
+  if (go) { press(go); return 'ok|anyway'; }
+  return 'ok';
 })`;
 const STATE = `(() => {
   const t = document.body.innerText || '';
@@ -151,7 +150,89 @@ const DOWNLOAD = `(async () => {${HELPERS}
   return 'ok';
 })`;
 
-const MODEL_NAME = { standard: "Standard", high_fidelity: "High Fidelity", cgi: "CGI", natural: "Natural Enhance", low_resolution: "Low Resolution" };
+const MODEL_NAME = { standard: "Standard", high_fidelity: "High Fidelity", cgi: "CGI", natural: "Natural Enhance", low_resolution: "Low Resolution", bloom_2: "Bloom 2", precision: "Precision", redefine: "Redefine", realism: "Realism", bloom: "Bloom" };
+const CREATIVE = new Set(["bloom_2", "precision", "redefine", "realism", "bloom"]);
+// mã mục trong menu Creative Model của Topaz (Bloom đời đầu tên mã là "standard")
+const CREATIVE_OPT = { bloom_2: "bloom_2", precision: "precision", redefine: "redefine", realism: "realism", bloom: "standard" };
+const STRENGTH_NAME = { subtle: "Subtle", low: "Low", medium: "Medium", high: "High", max: "Max" };
+
+/** bấm thật (isTrusted) vào giữa 1 phần tử, qua Chrome DevTools Protocol; cửa sổ ẩn vẫn nhận, chuột thật không bị đụng */
+async function realClick(wc, sel) {
+  const p = await wc.executeJavaScript(RECT(sel), true).catch(() => null);
+  if (!p) return false;
+  const dbg = wc.debugger;
+  try {
+    if (!dbg.isAttached()) dbg.attach("1.3");
+    const ev = { x: Math.round(p.x), y: Math.round(p.y), button: "left", clickCount: 1, pointerType: "mouse" };
+    await dbg.sendCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x: ev.x, y: ev.y });
+    await sleep(120);
+    await dbg.sendCommand("Input.dispatchMouseEvent", { ...ev, type: "mousePressed" });
+    await sleep(60);
+    await dbg.sendCommand("Input.dispatchMouseEvent", { ...ev, type: "mouseReleased" });
+  } catch {
+    // dự phòng: sự kiện chuột của Electron (cũng là sự kiện thật với trang)
+    wc.sendInputEvent({ type: "mouseMove", x: Math.round(p.x), y: Math.round(p.y) });
+    wc.sendInputEvent({ type: "mouseDown", x: Math.round(p.x), y: Math.round(p.y), button: "left", clickCount: 1 });
+    wc.sendInputEvent({ type: "mouseUp", x: Math.round(p.x), y: Math.round(p.y), button: "left", clickCount: 1 });
+  }
+  await sleep(700);
+  return true;
+}
+
+/** mở menu của 1 chip bằng cú bấm thật rồi chọn mục; thử lại 2 lần. Trả chữ trên chip sau khi chọn */
+async function pickParam(wc, param, ids, want) {
+  const ok = (t) => (want instanceof RegExp ? want.test(t) : t === want);
+  for (let i = 0; i < 3; i++) {
+    const lab = (await wc.executeJavaScript(LABELS, true).catch(() => ({})))[param] || "";
+    if (ok(lab)) return lab;
+    if (!(await realClick(wc, `[data-testid=${param}]`))) return lab;
+    await wc.executeJavaScript(`${PICK}(${JSON.stringify(ids)})`, true).catch(() => "");
+    await sleep(400);
+    // đóng menu còn mở (bấm thật ra chỗ trống phía trên)
+    if (await wc.executeJavaScript(`!!document.querySelector('[data-testid=param-popup]')`, true).catch(() => false)) {
+      await wc.executeJavaScript(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }))`, true).catch(() => {});
+      await sleep(300);
+    }
+  }
+  return (await wc.executeJavaScript(LABELS, true).catch(() => ({})))[param] || "";
+}
+
+/** chọn đủ cài đặt; trả { ok, lab } (lab = chữ trên các chip, để báo lỗi rõ) */
+async function setupTopaz(wc, job) {
+  const creative = CREATIVE.has(job.model);
+  const tab = creative ? "workflow-tab-creative-upscaler" : "workflow-tab-standard-upscaler";
+  const S = Number(job.scale);
+  const want = {};
+  // chọn tab trước khi đưa ảnh vào (đổi tab sau có thể làm mất ảnh)
+  await realClick(wc, `[data-testid=${tab}]`);
+  await sleep(600);
+  const r = String(await wc.executeJavaScript(`${UPLOAD}(${JSON.stringify(job.__file)})`, true));
+  if (r.startsWith("loi|")) return { err: r.slice(4) };
+  if (creative) {
+    want["param-creative-model"] = await pickParam(wc, "param-creative-model", [CREATIVE_OPT[job.model]], MODEL_NAME[job.model]);
+    want["param-scale"] = await pickParam(wc, "param-scale", [`${S}x`], new RegExp(`^${S}x?$`));
+    const st = job.creativity || "subtle";
+    want["param-creativity-strength"] = await pickParam(wc, "param-creativity-strength", [st], STRENGTH_NAME[st]);
+    want["param-outputs"] = await pickParam(wc, "param-outputs", ["1"], "1");
+    const color = job.color !== false;
+    want["param-color-preservation"] = await pickParam(wc, "param-color-preservation", color ? ["yes", "on", "true"] : ["no", "off", "false"], color ? /^(yes|on)$/i : /^(no|off)$/i);
+    const face = job.face === true;
+    want["param-face-recovery"] = await pickParam(wc, "param-face-recovery", face ? ["yes", "on", "true"] : ["no", "off", "false"], face ? /^(yes|on)$/i : /^(no|off)$/i);
+    const okAll =
+      want["param-creative-model"] === MODEL_NAME[job.model] &&
+      new RegExp(`^${S}x?$`).test(want["param-scale"]) &&
+      want["param-creativity-strength"] === STRENGTH_NAME[st] &&
+      want["param-outputs"] === "1" &&
+      (color ? /^(yes|on)$/i : /^(no|off)$/i).test(want["param-color-preservation"]) &&
+      (face ? /^(yes|on)$/i : /^(no|off)$/i).test(want["param-face-recovery"]);
+    return { ok: okAll, lab: Object.values(want).join(" | "), name: `${MODEL_NAME[job.model]} ${STRENGTH_NAME[st]} ${S}x` };
+  }
+  want["param-select-model"] = await pickParam(wc, "param-select-model", [job.model], MODEL_NAME[job.model]);
+  want["param-scale"] = await pickParam(wc, "param-scale", [`${S}x`], new RegExp(`^${S}x?$`));
+  if (job.face !== null && job.face !== undefined) want["param-face-recovery"] = await pickParam(wc, "param-face-recovery", job.face ? ["on", "yes"] : ["off", "no"], job.face ? /^(yes|on)$/i : /^(no|off)$/i);
+  const okAll = want["param-select-model"] === MODEL_NAME[job.model] && new RegExp(`^${S}x?$`).test(want["param-scale"]);
+  return { ok: okAll, lab: Object.values(want).join(" | "), name: `${MODEL_NAME[job.model]} ${S}x` };
+}
 
 async function run(job) {
   const t0 = Date.now();
@@ -179,15 +260,22 @@ async function run(job) {
     await w.loadURL("https://app.topazlabs.com/").catch(() => {});
     if (webTools.isLogin(wc.getURL())) return report(job.id, { error: "Topaz Web trong app ClickOn chưa đăng nhập: anh mở Topaz Web (icon trên Dock) đăng nhập 1 lần, rồi giao lại" });
 
-    const r1 = String(await wc.executeJavaScript(`${START}(${JSON.stringify({ b64: bytes.toString("base64"), name, type })}, ${JSON.stringify(job.model)}, ${Number(job.scale)}, ${job.face === null || job.face === undefined ? "null" : !!job.face})`, true));
-    if (r1.startsWith("loi|")) return report(job.id, { error: r1.slice(4) });
-    // chọn sai model / scale thì dừng trước khi bấm chạy (không tốn credit Topaz Web)
-    const lab = r1.slice(5);
-    if (!lab.includes(MODEL_NAME[job.model]) || !new RegExp(`(^|\\D)${Number(job.scale)}x?(\\D|$)`).test(lab.split("|")[1] || ""))
-      return report(job.id, { error: `Không chọn được ${MODEL_NAME[job.model]} ${job.scale}x trên Topaz Web (đang hiện: ${lab}). Chưa chạy, không tốn credit.` });
+    // chờ trang Topaz hiện xong rồi mới bấm
+    for (let i = 0; i < 40; i++) {
+      if (await wc.executeJavaScript(`!!document.querySelector('[data-testid=workflow-tab-standard-upscaler]')`, true).catch(() => false)) break;
+      await sleep(1000);
+    }
+    job.__file = { b64: bytes.toString("base64"), name, type };
+    const set = await setupTopaz(wc, job);
+    delete job.__file;
+    if (set.err) return report(job.id, { error: set.err });
+    // chọn sai cài đặt thì dừng trước khi bấm chạy (không tốn credit Topaz Web)
+    if (!set.ok) return report(job.id, { error: `Không chọn được ${set.name} trên Topaz Web (đang hiện: ${set.lab}). Chưa chạy, không tốn credit.` });
     const r2 = String(await wc.executeJavaScript(`${SUBMIT}()`, true));
-    if (r2 !== "ok") return report(job.id, { error: r2.replace(/^loi\|/, "") });
-    await report(job.id, { step: `Topaz Web đang upscale ${MODEL_NAME[job.model]} ${job.scale}x` });
+    if (!r2.startsWith("ok")) return report(job.id, { error: r2.replace(/^loi\|/, "") });
+    await report(job.id, { step: `Topaz Web đang upscale ${set.name}` });
+    job.__name = set.name;
+
 
     // chờ xong
     let st = null;
@@ -200,7 +288,7 @@ async function run(job) {
       if (st.done && st.dl) break;
       if (Date.now() - lastStep > 30_000) {
         lastStep = Date.now();
-        await report(job.id, { step: `Topaz Web đang upscale${st.prog ? ` (${st.prog})` : ""}` });
+        await report(job.id, { step: `Topaz Web đang upscale ${job.__name || ""}${st.prog ? ` (${st.prog})` : ""}` });
       }
     }
     if (!st || !st.done) return report(job.id, { error: "Topaz Web chạy quá 25 phút chưa xong" });
@@ -232,6 +320,11 @@ async function run(job) {
     const ok = await report(job.id, {}, { bytes: out, type: otype, name: path.basename(fp) });
     if (!ok) await report(job.id, { error: "Gửi ảnh kết quả lên pettaito.com thất bại" });
   } finally {
+    try {
+      if (!wc.isDestroyed() && wc.debugger.isAttached()) wc.debugger.detach();
+    } catch {
+      /* đã đóng */
+    }
     HIDDEN.delete(wc.id);
     if (!w.isDestroyed()) w.destroy();
     fs.rm(tmpDir, { recursive: true, force: true }, () => {});
