@@ -63,7 +63,7 @@ async function tick() {
     else {
       // báo web app này còn nhận được những gì (app cũ không báo thì web không giao việc Canva / Evoto).
       // Lưu ý: luôn báo "canva" khi máy có Canva (kể cả đang đầy chỗ) để web không tưởng app cũ mà huỷ việc Canva
-      const tools = (free.includes("canva") ? free : free.concat(["canva"])).concat(free.includes("topaz") ? ["bloom"] : []);
+      const tools = (free.includes("canva") ? free : free.concat(["canva"])).concat(free.includes("topaz") ? ["bloom", "wf"] : []);
       const r = await api(`?claim=1&tools=${tools.join(",")}${free.includes("canva") ? "" : "&full=canva"}`);
       if (r.status === 401) next = 60_000; // chưa đăng nhập pettaito.com -> hỏi thưa
       else if (r.ok) {
@@ -76,7 +76,7 @@ async function tick() {
           const sau = [];
           if (tool === "topaz" && O_RE.test(job.name || "")) {
             for (let i = 0; i < LO_MAX - 1; i++) {
-              const r2 = await api(`?claim=1&tools=topaz,canva,bloom&full=canva`).catch(() => null);
+              const r2 = await api(`?claim=1&tools=topaz,canva,bloom,wf&full=canva`).catch(() => null);
               const j2 = r2 && r2.ok ? (await r2.json().catch(() => ({}))).job : null;
               if (!j2 || !j2.id) break;
               if (cungLo(job, j2)) lo.push(j2);
@@ -247,8 +247,113 @@ async function pickParam(wc, param, ids, want) {
   return (await wc.executeJavaScript(LABELS, true).catch(() => ({})))[param] || "";
 }
 
+/* -------- workflow khác Upscaler (anh Nam 19/12: Unblur, Denoise, Sharpen, Photo Restoration…) --------
+ * Topaz Web: các workflow hay dùng hiện thành tab (data-testid workflow-tab-…), còn lại nằm trong nút "More +"
+ * -> ô "Find a different workflow…" -> danh sách (tên + mô tả). Chọn theo TÊN, để cài đặt mặc định của Topaz. */
+const WF_FIND = `((name, slug) => {
+  const seen = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const low = String(name).toLowerCase();
+  const first = (e) => ((e.innerText || '').split('\\n')[0] || '').trim().toLowerCase();
+  document.querySelectorAll('[data-pt]').forEach((e) => e.removeAttribute('data-pt'));
+  const tabs = [...document.querySelectorAll('[data-testid^=workflow-tab-]')].filter(seen);
+  const t = tabs.find((e) => e.dataset.testid === 'workflow-tab-' + slug || first(e) === low);
+  const isOn = (e) => e.getAttribute('aria-selected') === 'true' || e.dataset.state === 'active' || e.getAttribute('aria-pressed') === 'true' || e.dataset.selected === 'true' || !!e.getAttribute('aria-current') || /(^|\\s|-)(active|selected)(\\s|$)/i.test(e.className || '');
+  if (t) t.setAttribute('data-pt', 'wf-tab');
+  return { tab: !!t, on: !!t && isOn(t), tabs: tabs.map((e) => (e.innerText || '').trim().split('\\n')[0]) };
+})`;
+const WF_MORE = `(() => {
+  const seen = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const b = [...document.querySelectorAll('button, [role=button], [role=tab]')].filter(seen).find((e) => /^more\\b/i.test((e.innerText || '').trim()));
+  if (!b) return false;
+  b.setAttribute('data-pt', 'wf-more');
+  return true;
+})()`;
+const WF_SEARCH = `(() => {
+  const seen = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const i = [...document.querySelectorAll('input')].filter(seen).find((e) => /workflow/i.test(e.placeholder || ''));
+  if (!i) return false;
+  i.setAttribute('data-pt', 'wf-search');
+  return true;
+})()`;
+const WF_ITEM = `((name) => {
+  const seen = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.height < 110; };
+  const low = String(name).toLowerCase();
+  let best = null, area = 0;
+  for (const e of document.querySelectorAll('div, li, button, a, [role=option], [role=menuitem]')) {
+    const tx = (e.innerText || '').trim();
+    if (!tx || tx.length > 140 || !seen(e)) continue;
+    if ((tx.split('\\n')[0] || '').trim().toLowerCase() !== low) continue;
+    const r = e.getBoundingClientRect();
+    if (r.width * r.height > area) { area = r.width * r.height; best = e; }
+  }
+  if (!best) return [...document.querySelectorAll('[role=option], [role=menuitem], li')].filter(seen).map((e) => (e.innerText || '').trim().split('\\n')[0]).slice(0, 15).join(', ') || 'none';
+  document.querySelectorAll('[data-pt=wf-item]').forEach((e) => e.removeAttribute('data-pt'));
+  best.setAttribute('data-pt', 'wf-item');
+  return 'ok';
+})`;
+
+/** gõ chữ như bàn phím thật (CDP Input.insertText); không được thì đặt giá trị bằng JS */
+async function realType(wc, sel, text) {
+  try {
+    const dbg = wc.debugger;
+    if (!dbg.isAttached()) dbg.attach("1.3");
+    await dbg.sendCommand("Input.insertText", { text });
+  } catch {
+    await wc
+      .executeJavaScript(
+        `(() => { const i = document.querySelector(${JSON.stringify(sel)}); if (!i) return; const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(i, ${JSON.stringify(text)}); i.dispatchEvent(new Event('input', { bubbles: true })); })()`,
+        true,
+      )
+      .catch(() => {});
+  }
+  await sleep(900);
+}
+
+/** chọn 1 workflow theo tên: tab có sẵn thì bấm tab, không thì More -> tìm -> chọn. Trả { ok, lab } */
+async function chonWorkflow(wc, name, slug) {
+  const find = () => wc.executeJavaScript(`${WF_FIND}(${JSON.stringify(name)}, ${JSON.stringify(String(slug || "").replace(/_/g, "-"))})`, true).catch(() => ({ tab: false, tabs: [] }));
+  for (let i = 0; i < 3; i++) {
+    let f = await find();
+    if (f.tab) {
+      await realClick(wc, "[data-pt=wf-tab]");
+      await sleep(800);
+      f = await find();
+      if (f.tab) return { ok: true, lab: f.tabs.join(" | ") };
+    }
+    if (!(await wc.executeJavaScript(WF_MORE, true).catch(() => false))) return { ok: false, lab: `không thấy nút More (tab đang có: ${f.tabs.join(", ")})` };
+    await realClick(wc, "[data-pt=wf-more]");
+    await sleep(900);
+    if (await wc.executeJavaScript(WF_SEARCH, true).catch(() => false)) {
+      await realClick(wc, "[data-pt=wf-search]");
+      await realType(wc, "[data-pt=wf-search]", name);
+    }
+    const it = String(await wc.executeJavaScript(`${WF_ITEM}(${JSON.stringify(name)})`, true).catch(() => "none"));
+    if (it !== "ok") {
+      await wc.executeJavaScript(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }))`, true).catch(() => {});
+      if (i === 2) return { ok: false, lab: `không thấy workflow "${name}" trong More (thấy: ${it})` };
+      await sleep(800);
+      continue;
+    }
+    await realClick(wc, "[data-pt=wf-item]");
+    await sleep(1500);
+    f = await find();
+    if (f.tab) return { ok: true, lab: f.tabs.join(" | ") };
+  }
+  const f = await find();
+  return { ok: false, lab: `tab đang có: ${f.tabs.join(", ")}` };
+}
+
 /** chọn đủ cài đặt; trả { ok, lab } (lab = chữ trên các chip, để báo lỗi rõ) */
 async function setupTopaz(wc, job) {
+  if (job.workflow) {
+    const name = job.workflowName || job.workflow;
+    const c = await chonWorkflow(wc, name, job.workflow);
+    if (!c.ok) return { ok: false, lab: c.lab, name };
+    await sleep(600);
+    const r = String(await wc.executeJavaScript(`${UPLOAD}(${JSON.stringify(job.__files || job.__file)})`, true));
+    if (r.startsWith("loi|")) return { err: r.slice(4) };
+    return { ok: true, lab: c.lab, name };
+  }
   const creative = CREATIVE.has(job.model);
   const tab = creative ? "workflow-tab-creative-upscaler" : "workflow-tab-standard-upscaler";
   const S = Number(job.scale);
@@ -312,7 +417,7 @@ async function run(job) {
 
     // chờ trang Topaz hiện xong rồi mới bấm
     for (let i = 0; i < 40; i++) {
-      if (await wc.executeJavaScript(`!!document.querySelector('[data-testid=workflow-tab-standard-upscaler]')`, true).catch(() => false)) break;
+      if (await wc.executeJavaScript(`!!document.querySelector('[data-testid^=workflow-tab-]')`, true).catch(() => false)) break;
       await sleep(1000);
     }
     job.__file = { b64: bytes.toString("base64"), name, type };
@@ -323,7 +428,7 @@ async function run(job) {
     if (!set.ok) return report(job.id, { error: `Không chọn được ${set.name} trên Topaz Web (đang hiện: ${set.lab}). Chưa chạy, không tốn credit.` });
     const r2 = String(await wc.executeJavaScript(`${SUBMIT}()`, true));
     if (!r2.startsWith("ok")) return report(job.id, { error: r2.replace(/^loi\|/, "") });
-    await report(job.id, { step: `Topaz Web đang upscale ${set.name}` });
+    await report(job.id, { step: `Topaz Web đang chạy ${set.name}` });
     job.__name = set.name;
 
 
@@ -338,7 +443,7 @@ async function run(job) {
       if (st.done && st.dl) break;
       if (Date.now() - lastStep > 30_000) {
         lastStep = Date.now();
-        await report(job.id, { step: `Topaz Web đang upscale ${job.__name || ""}${st.prog ? ` (${st.prog})` : ""}` });
+        await report(job.id, { step: `Topaz Web đang chạy ${job.__name || ""}${st.prog ? ` (${st.prog})` : ""}` });
       }
     }
     if (!st || !st.done) return report(job.id, { error: "Topaz Web chạy quá 25 phút chưa xong" });
@@ -393,7 +498,8 @@ function cungLo(a, b) {
     Number(b.scale) === Number(a.scale) &&
     (b.creativity || "") === (a.creativity || "") &&
     (b.color ?? null) === (a.color ?? null) &&
-    (b.face ?? null) === (a.face ?? null)
+    (b.face ?? null) === (a.face ?? null) &&
+    (b.workflow || "") === (a.workflow || "")
   );
 }
 
@@ -453,7 +559,7 @@ async function runLo(jobs) {
       return;
     }
     for (let i = 0; i < 40; i++) {
-      if (await wc.executeJavaScript(`!!document.querySelector('[data-testid=workflow-tab-standard-upscaler]')`, true).catch(() => false)) break;
+      if (await wc.executeJavaScript(`!!document.querySelector('[data-testid^=workflow-tab-]')`, true).catch(() => false)) break;
       await sleep(1000);
     }
     const job = { ...jobs[0], __files: files.map(({ b64, name, type }) => ({ b64, name, type })) };
@@ -468,7 +574,7 @@ async function runLo(jobs) {
       leTung = true;
       return;
     }
-    await all(`Topaz Web đang upscale ${set.name} (${n} ô 1 lượt)`);
+    await all(`Topaz Web đang chạy ${set.name} (${n} ô 1 lượt)`);
     const names = files.map((f) => f.base);
     let lastStep = Date.now();
     let doneAt = 0;
@@ -503,7 +609,7 @@ async function runLo(jobs) {
       if (doneAt && Date.now() - doneAt > 90_000) break; // trang báo xong hết mà sổ việc thiếu ô: các ô thiếu chạy lại từng ô
       if (Date.now() - lastStep > 30_000) {
         lastStep = Date.now();
-        for (const j of jobs) if (!xong.has(j.id)) await report(j.id, { step: `Topaz Web đang upscale ${set.name} (${n} ô 1 lượt, xong ${xong.size}/${n})` });
+        for (const j of jobs) if (!xong.has(j.id)) await report(j.id, { step: `Topaz Web đang chạy ${set.name} (${n} ô 1 lượt, xong ${xong.size}/${n})` });
       }
     }
   };
