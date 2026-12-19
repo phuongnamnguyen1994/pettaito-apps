@@ -4,7 +4,7 @@ const path = require("path");
 const { execSync } = require("child_process");
 
 const VARIANTS = {
-  pettaito: { name: "PetTaiTo", slug: "hub", url: "https://pettaito.com/team/chat?ws=pettaito", color: "#facc15", subs: ["artifact", "tasks", "tiendo", "gallery", "calendar", "duan"] },
+  pettaito: { name: "PetTaiTo", slug: "hub", url: "https://pettaito.com/team/chat?ws=pettaito", color: "#facc15", subs: ["aiclickon", "topaz", "artifact", "tasks", "tiendo", "gallery", "calendar", "duan"] },
   // subs: app con có icon Dock riêng trên Mac (xem sub-roles.js)
   clickon: { name: "ClickOn", slug: "clickon", url: "https://pettaito.com/team/chat?ws=clickon", color: "#ff5300", subs: ["aiclickon", "topaz", "artifact", "kho", "tasks", "tiendo", "gallery", "calendar", "duan"] },
 };
