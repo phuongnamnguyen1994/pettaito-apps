@@ -478,6 +478,9 @@ function setupIpc() {
   // các việc chỉ app chính có (khung Claude, ghép dính, thu nhỏ…): trả lời rỗng cho trang khỏi treo
   // lưu ô cắt vào thư mục con (AI ClickOn) — giống app chính
   require("./save-folder").setup();
+  // "Claude cá nhân" (khung Điều chỉnh trong trang artifact): app con Artifact cũng phải trả lời được,
+  // nếu không trang báo "Chưa kiểm tra được Claude trên máy" và nút bị mờ
+  if (role === "artifact") require("./claude-local").setup();
   for (const ch of ["pt:dock-toggle", "pt:dock-current", "pt:claude-toggle", "pt:claude-open", "pt:focus-get"]) ipcMain.handle(ch, () => null);
 }
 
