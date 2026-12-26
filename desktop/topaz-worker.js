@@ -214,9 +214,36 @@ const FEED = `(async (names, since) => {
   })(f);
   return out;
 })`;
-const GET_OUT = `(async (id, fn) => {
-  const b = await fetch('/api/files/' + id, { cache: 'no-store' }).then((r) => (r.ok ? r.blob() : null));
-  if (!b || !b.size) return 'loi';
+// 26/12 (anh Nam "qa lâu"): mạng gửi lên chậm thì mỗi ô PNG ~18MB mất 4–5 phút. Nén ô trước khi gửi, kiểu = 'webp' (không mất
+// điểm ảnh nào, nhẹ hơn ~30%) hoặc 'jpeg' chất lượng 100 (lệch tối đa vài mức / 255, nhẹ bằng nửa, chỉ dùng khi mạng rất chậm).
+// Ô có trong suốt, 16 bit hoặc hệ màu khác sRGB thì giữ nguyên file của Topaz; nén hỏng hay không nhẹ hơn cũng giữ nguyên.
+const NEN = `async (b, kieu) => {
+  try {
+    const h = new Uint8Array(await b.slice(0, 4096).arrayBuffer());
+    if (h[0] !== 0x89 || h[1] !== 0x50 || h[24] !== 8 || (h[25] !== 2 && h[25] !== 6)) return b;
+    const t = new TextDecoder('latin1').decode(h);
+    const icc = t.indexOf('iCCP');
+    if (t.includes('tRNS') || (icc > 0 && !/^sRGB/i.test(t.slice(icc + 4)))) return b;
+    const im = await createImageBitmap(b, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+    const c = new OffscreenCanvas(im.width, im.height);
+    const x = c.getContext('2d');
+    x.drawImage(im, 0, 0);
+    im.close();
+    if (h[25] === 6)
+      for (let y = 0; y < c.height; y += 512) {
+        const d = x.getImageData(0, y, c.width, Math.min(512, c.height - y)).data;
+        for (let i = 3; i < d.length; i += 4) if (d[i] !== 255) return b;
+      }
+    const type = 'image/' + kieu;
+    const o = await c.convertToBlob({ type, quality: 1 });
+    return o.type === type && o.size < b.size * 0.95 ? o : b;
+  } catch { return b; }
+}`;
+const GET_OUT = `(async (id, fn, kieu) => {
+  const g = await fetch('/api/files/' + id, { cache: 'no-store' }).then((r) => (r.ok ? r.blob() : null));
+  if (!g || !g.size) return 'loi';
+  const b = await (${NEN})(g, kieu);
+  if (b !== g) fn = fn.replace(/\\.\\w+$/, '') + (kieu === 'jpeg' ? '.jpg' : '.webp');
   const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = fn; document.body.appendChild(a); a.click(); a.remove();
   return 'ok|' + b.size;
 })`;
@@ -565,6 +592,23 @@ function choTai(wc, dir, ms) {
   });
 }
 
+/** tốc độ gửi đo ở ô gần nhất (byte / giây); chậm hơn CHAM thì ô sau nén mạnh hơn */
+let tocDo = 0;
+const CHAM = 300 * 1024;
+/** gửi 1 ô kết quả lên, rớt mạng thì gửi lại 1 lần trước khi báo lỗi (1 ô lỗi là hỏng cả ảnh) */
+async function guiO(id, bytes, name) {
+  const type = /\.jpe?g$/i.test(name) ? "image/jpeg" : /\.webp$/i.test(name) ? "image/webp" : "image/png";
+  for (let lan = 0; lan < 2; lan++) {
+    if (lan) await sleep(5000);
+    const t = Date.now();
+    if (await report(id, {}, { bytes, type, name })) {
+      tocDo = bytes.length / Math.max(0.5, (Date.now() - t) / 1000);
+      return;
+    }
+  }
+  await report(id, { error: "Gửi ảnh kết quả lên pettaito.com thất bại" });
+}
+
 async function runLo(jobs) {
   const t0 = Date.now();
   const n = jobs.length;
@@ -590,6 +634,8 @@ async function runLo(jobs) {
   wc.setAudioMuted(true);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pt-tzw-"));
   const xong = new Set();
+  let gui = Promise.resolve(); // hàng gửi ô lên web
+  let conGui = 0;
   let leTung = false; // lô không chạy được -> chạy lại từng ô như cũ
   const lam = async () => {
     await all("đang mở Topaz Web ẩn");
@@ -637,20 +683,23 @@ async function runLo(jobs) {
         if (!it.id || !/complete/i.test(it.st)) continue;
         // tải kết quả ô này rồi gửi lên ngay
         const got = choTai(wc, tmpDir, 10 * 60_000);
-        const g = String(await wc.executeJavaScript(`${GET_OUT}(${JSON.stringify(it.id)}, ${JSON.stringify(it.fn)})`, true).catch(() => "loi"));
+        const kieu = tocDo && tocDo < CHAM ? "jpeg" : "webp";
+        const g = String(await wc.executeJavaScript(`${GET_OUT}(${JSON.stringify(it.id)}, ${JSON.stringify(it.fn)}, ${JSON.stringify(kieu)})`, true).catch(() => "loi"));
         if (!g.startsWith("ok")) continue; // lần sau thử lại
         const fp = await got;
         if (!fp) continue;
         const out = fs.readFileSync(fp);
-        const otype = /\.jpe?g$/i.test(fp) ? "image/jpeg" : "image/png";
         xong.add(j.id);
-        if (!(await report(j.id, {}, { bytes: out, type: otype, name: path.basename(fp) }))) await report(j.id, { error: "Gửi ảnh kết quả lên pettaito.com thất bại" });
+        // xếp hàng gửi, không đứng chờ gửi xong mới tải ô kế. Gửi lần lượt từng ô: 2 ô cuối tới cùng lúc thì máy chủ ghép 2 lần
+        conGui++;
+        gui = gui.then(() => guiO(j.id, out, path.basename(fp))).finally(() => conGui--);
       }
       const st = await wc.executeJavaScript(STATE, true).catch(() => null);
       if (st && st.fail) break;
       if (st && st.done && !doneAt) doneAt = Date.now();
       if (doneAt && Date.now() - doneAt > 90_000) break; // trang báo xong hết mà sổ việc thiếu ô: các ô thiếu chạy lại từng ô
-      if (Date.now() - lastStep > 30_000) {
+      // đang gửi ảnh thì im: plugin thấy app im mà vẫn hỏi việc đều là biết đang nghẽn ở khâu gửi
+      if (!conGui && Date.now() - lastStep > 30_000) {
         lastStep = Date.now();
         for (const j of jobs) if (!xong.has(j.id)) await report(j.id, { step: `Topaz Web đang chạy ${set.name} (${n} ô 1 lượt, xong ${xong.size}/${n})` });
       }
@@ -659,6 +708,7 @@ async function runLo(jobs) {
   try {
     await lam();
   } finally {
+    await gui;
     try {
       if (!wc.isDestroyed() && wc.debugger.isAttached()) wc.debugger.detach();
     } catch {
