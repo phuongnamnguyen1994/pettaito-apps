@@ -3,7 +3,7 @@
 const { app, session, BrowserWindow } = require("electron");
 const fs = require("fs");
 const net = require("net");
-const { spawn } = require("child_process");
+const { spawn, execFile } = require("child_process");
 const { ROLES, socketPath, bundlePath, lineStream, cookieForSet } = require("./sub-roles");
 const snap = require("./snap"); // ghép dính cửa sổ: cửa sổ app con cũng ghép được với app chính / app con khác
 
@@ -173,7 +173,13 @@ function background(role) {
   const t = launching.get(role) || 0;
   if (Date.now() - t < 60_000) return true;
   launching.set(role, Date.now());
-  spawn("/usr/bin/open", ["-g", "-j", bundlePath(app, role), "--args", "--pt-bg"], { detached: true, stdio: "ignore" }).unref();
+  // PetTaiTo và ClickOn dùng chung 1 app con (chung thư mục dữ liệu, chung đăng nhập), chỉ 1 bản được chạy: app kia đang
+  // giữ thì thôi, mở thêm sẽ làm bản đang chạy ẩn bật cửa sổ lên. App kia tắt thì lượt kiểm tra sau (5 phút) mở lại.
+  execFile("/usr/bin/pgrep", ["-f", `/Contents/Helpers/${ROLES[role].name}\\.app/Contents/MacOS/`], (err, out) => {
+    if (!err && String(out || "").trim()) return;
+    if (peers.has(role)) return;
+    spawn("/usr/bin/open", ["-g", "-j", bundlePath(app, role), "--args", "--pt-bg"], { detached: true, stdio: "ignore" }).unref();
+  });
   return true;
 }
 

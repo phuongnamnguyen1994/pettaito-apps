@@ -492,7 +492,10 @@ function run() {
       app.quit();
       return;
     }
-    app.on("second-instance", () => openHere(null));
+    // app kia (PetTaiTo / ClickOn) gọi mở nền lúc bản này đã chạy: bỏ qua, không bật cửa sổ
+    app.on("second-instance", (_e, argv) => {
+      if (!(argv || []).includes("--pt-bg")) openHere(null);
+    });
     migrateOnce();
   }
   downloads = require("./downloads");
