@@ -147,8 +147,26 @@ const UPLOAD = `(async (F) => {${HELPERS}
 })`;
 // toạ độ giữa 1 nút (để bấm thật); null nếu không thấy / bị ẩn
 const RECT = (sel) => `(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; e.scrollIntoView({ block: 'center', inline: 'center' }); const r = e.getBoundingClientRect(); if (!r.width || !r.height) return null; return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`;
-// chữ trên các chip cài đặt (thanh dưới)
-const LABELS = `(() => { const o = {}; for (const e of document.querySelectorAll('[data-testid^=param-]')) if (!/^param-(option|popup)/.test(e.dataset.testid)) o[e.dataset.testid] = (e.innerText || '').trim(); return o; })()`;
+// các ô cài đặt ĐANG CÓ trên trang (thanh dưới): { mã ô: chữ }. Mỗi model Topaz hiện một bộ ô khác nhau.
+// Ô kiểu công tắc không có chữ thì đọc trạng thái bật / tắt thành Yes / No; không đọc được thì để ""
+const LABELS = `(() => {
+  const o = {};
+  for (const e of document.querySelectorAll('[data-testid^=param-]')) {
+    const id = e.dataset.testid;
+    if (/^param-(option|popup)/.test(id)) continue;
+    const r = e.getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    let t = (e.innerText || '').trim();
+    if (!t) {
+      const k = e.matches('[aria-checked],[aria-pressed],[role=switch]') ? e : e.querySelector('[aria-checked],[aria-pressed],[role=switch],input[type=checkbox]');
+      const v = k && (k.getAttribute('aria-checked') || k.getAttribute('aria-pressed') || (k.type === 'checkbox' ? String(k.checked) : { checked: 'true', on: 'true', unchecked: 'false', off: 'false' }[k.dataset.state]));
+      if (v === 'true') t = 'Yes';
+      if (v === 'false') t = 'No';
+    }
+    o[id] = t;
+  }
+  return o;
+})()`;
 // menu đang mở có mục này không -> bấm (bấm JS được khi menu đã mở)
 const PICK = `(async (ids) => {${HELPERS}
   for (const id of ids) { const o = $('[data-testid=param-option-' + id + ']'); if (o) { press(o); await sleep(500); return 'ok|' + id; } }
@@ -232,14 +250,24 @@ async function realClick(wc, sel) {
   return true;
 }
 
-/** mở menu của 1 chip bằng cú bấm thật rồi chọn mục; thử lại 2 lần. Trả chữ trên chip sau khi chọn */
+/**
+ * Đặt 1 ô cài đặt: mở menu bằng cú bấm thật rồi chọn mục; thử tối đa 3 lần.
+ * Trả { co, ok, lab, opts }: co = model này có ô đó không, lab = chữ đang hiện, opts = các mục Topaz cho chọn.
+ * Không có ô, hoặc ô không đọc được đang bật hay tắt thì không bấm mò, để nguyên mặc định của Topaz.
+ */
 async function pickParam(wc, param, ids, want) {
   const ok = (t) => (want instanceof RegExp ? want.test(t) : t === want);
-  for (let i = 0; i < 3; i++) {
-    const lab = (await wc.executeJavaScript(LABELS, true).catch(() => ({})))[param] || "";
-    if (ok(lab)) return lab;
-    if (!(await realClick(wc, `[data-testid=${param}]`))) return lab;
-    await wc.executeJavaScript(`${PICK}(${JSON.stringify(ids)})`, true).catch(() => "");
+  const doc = () => wc.executeJavaScript(LABELS, true).catch(() => ({}));
+  let opts = [];
+  for (let i = 0; ; i++) {
+    const o = await doc();
+    if (!(param in o)) return { co: false, ok: false, lab: "", opts };
+    const lab = o[param];
+    if (ok(lab)) return { co: true, ok: true, lab, opts };
+    if (!lab || i >= 3) return { co: true, ok: false, lab, opts };
+    if (!(await realClick(wc, `[data-testid=${param}]`))) return { co: true, ok: false, lab, opts };
+    const r = String(await wc.executeJavaScript(`${PICK}(${JSON.stringify(ids)})`, true).catch(() => ""));
+    if (r.startsWith("none|") && r.length > 5) opts = r.slice(5).split(",");
     await sleep(400);
     // đóng menu còn mở (bấm thật ra chỗ trống phía trên)
     if (await wc.executeJavaScript(`!!document.querySelector('[data-testid=param-popup]')`, true).catch(() => false)) {
@@ -247,7 +275,6 @@ async function pickParam(wc, param, ids, want) {
       await sleep(300);
     }
   }
-  return (await wc.executeJavaScript(LABELS, true).catch(() => ({})))[param] || "";
 }
 
 /* -------- workflow khác Upscaler (anh Nam 19/12: Unblur, Denoise, Sharpen, Photo Restoration…) --------
@@ -360,36 +387,48 @@ async function setupTopaz(wc, job) {
   const creative = CREATIVE.has(job.model);
   const tab = creative ? "workflow-tab-creative-upscaler" : "workflow-tab-standard-upscaler";
   const S = Number(job.scale);
-  const want = {};
   // chọn tab trước khi đưa ảnh vào (đổi tab sau có thể làm mất ảnh)
   await realClick(wc, `[data-testid=${tab}]`);
   await sleep(600);
   const r = String(await wc.executeJavaScript(`${UPLOAD}(${JSON.stringify(job.__files || job.__file)})`, true));
   if (r.startsWith("loi|")) return { err: r.slice(4) };
-  if (creative) {
-    want["param-creative-model"] = await pickParam(wc, "param-creative-model", [CREATIVE_OPT[job.model]], MODEL_NAME[job.model]);
-    want["param-scale"] = await pickParam(wc, "param-scale", [`${S}x`], new RegExp(`^${S}x?$`));
-    const st = job.creativity || "subtle";
-    want["param-creativity-strength"] = await pickParam(wc, "param-creativity-strength", [st], STRENGTH_NAME[st]);
-    want["param-outputs"] = await pickParam(wc, "param-outputs", ["1"], "1");
-    const color = job.color !== false;
-    want["param-color-preservation"] = await pickParam(wc, "param-color-preservation", color ? ["yes", "on", "true"] : ["no", "off", "false"], color ? /^(yes|on)$/i : /^(no|off)$/i);
-    const face = job.face === true;
-    want["param-face-recovery"] = await pickParam(wc, "param-face-recovery", face ? ["yes", "on", "true"] : ["no", "off", "false"], face ? /^(yes|on)$/i : /^(no|off)$/i);
-    const okAll =
-      want["param-creative-model"] === MODEL_NAME[job.model] &&
-      new RegExp(`^${S}x?$`).test(want["param-scale"]) &&
-      want["param-creativity-strength"] === STRENGTH_NAME[st] &&
-      want["param-outputs"] === "1" &&
-      (color ? /^(yes|on)$/i : /^(no|off)$/i).test(want["param-color-preservation"]) &&
-      (face ? /^(yes|on)$/i : /^(no|off)$/i).test(want["param-face-recovery"]);
-    return { ok: okAll, lab: Object.values(want).join(" | "), name: `${MODEL_NAME[job.model]} ${STRENGTH_NAME[st]} ${S}x` };
+  const YES = /^(yes|on)$/i;
+  const NO = /^(no|off)$/i;
+  const yn = (v) => (v ? [["yes", "on", "true"], YES] : [["no", "off", "false"], NO]);
+  const st = job.creativity || "subtle";
+  // Anh Nam 26/12: "sao cứng nhắc vậy" — Precision không có ô Color mà app vẫn đòi Color = Yes nên dừng.
+  // Giờ chọn model trước, rồi chỉ đặt những ô model đó CÓ trên trang:
+  //  - phai: sai là ra ảnh khác hẳn (model, scale; độ sáng tạo và số ảnh nếu có ô) -> dừng trước khi chạy
+  //  - còn lại (Color, Face): có thì đặt, không có / không đặt được thì để mặc định của Topaz và ghi chú lại
+  const ds = creative
+    ? [
+        { o: "param-creative-model", ten: "Model", ids: [CREATIVE_OPT[job.model]], v: MODEL_NAME[job.model], phai: true, canCo: true },
+        { o: "param-scale", ten: "Scale", ids: [`${S}x`], v: new RegExp(`^${S}x?$`), phai: true, canCo: true },
+        { o: "param-creativity-strength", ten: "Độ sáng tạo", ids: [st], v: STRENGTH_NAME[st], phai: true },
+        { o: "param-outputs", ten: "Số ảnh", ids: ["1"], v: "1", phai: true },
+        { o: "param-color-preservation", ten: "Color", ids: yn(job.color !== false)[0], v: yn(job.color !== false)[1] },
+        { o: "param-face-recovery", ten: "Face Recovery", ids: yn(job.face === true)[0], v: yn(job.face === true)[1] },
+      ]
+    : [
+        { o: "param-select-model", ten: "Model", ids: [job.model], v: MODEL_NAME[job.model], phai: true, canCo: true },
+        { o: "param-scale", ten: "Scale", ids: [`${S}x`], v: new RegExp(`^${S}x?$`), phai: true, canCo: true },
+        ...(job.face === null || job.face === undefined ? [] : [{ o: "param-face-recovery", ten: "Face Recovery", ids: yn(job.face)[0], v: yn(job.face)[1] }]),
+      ];
+  const lab = [];
+  const ghi = [];
+  const sai = [];
+  const thieu = [];
+  for (const d of ds) {
+    const r1 = await pickParam(wc, d.o, d.ids, d.v);
+    lab.push(`${d.ten}: ${r1.co ? r1.lab || "?" : "không có"}`);
+    if (r1.ok) continue;
+    if (d.canCo || (d.phai && r1.co)) sai.push(`${d.ten}${r1.opts.length ? ` (Topaz chỉ có: ${r1.opts.join(", ")})` : ""}`);
+    else if (r1.co) ghi.push(`${d.ten} để mặc định của Topaz${r1.lab ? ` (${r1.lab})` : ""}`);
+    else thieu.push(d.ten);
   }
-  want["param-select-model"] = await pickParam(wc, "param-select-model", [job.model], MODEL_NAME[job.model]);
-  want["param-scale"] = await pickParam(wc, "param-scale", [`${S}x`], new RegExp(`^${S}x?$`));
-  if (job.face !== null && job.face !== undefined) want["param-face-recovery"] = await pickParam(wc, "param-face-recovery", job.face ? ["on", "yes"] : ["off", "no"], job.face ? /^(yes|on)$/i : /^(no|off)$/i);
-  const okAll = want["param-select-model"] === MODEL_NAME[job.model] && new RegExp(`^${S}x?$`).test(want["param-scale"]);
-  return { ok: okAll, lab: Object.values(want).join(" | "), name: `${MODEL_NAME[job.model]} ${S}x` };
+  if (thieu.length) ghi.unshift(`model này không có ô ${thieu.join(", ")} nên bỏ qua`);
+  const name = creative ? `${MODEL_NAME[job.model]} ${STRENGTH_NAME[st]} ${S}x` : `${MODEL_NAME[job.model]} ${S}x`;
+  return { ok: !sai.length, lab: `${sai.length ? `sai ô ${sai.join(", ")}; ` : ""}${lab.join(" | ")}`, name, ghi: ghi.join("; ") };
 }
 
 async function run(job) {
@@ -433,6 +472,7 @@ async function run(job) {
     if (!r2.startsWith("ok")) return report(job.id, { error: r2.replace(/^loi\|/, "") });
     await report(job.id, { step: `Topaz Web đang chạy ${set.name}` });
     job.__name = set.name;
+    if (set.ghi) await report(job.id, { step: `Topaz Web đang chạy ${set.name}`, ghi: set.ghi });
 
 
     // chờ xong
@@ -577,7 +617,7 @@ async function runLo(jobs) {
       leTung = true;
       return;
     }
-    await all(`Topaz Web đang chạy ${set.name} (${n} ô 1 lượt)`);
+    await Promise.all(jobs.map((j) => report(j.id, { step: `Topaz Web đang chạy ${set.name} (${n} ô 1 lượt)`, ...(set.ghi ? { ghi: set.ghi } : {}) })));
     const names = files.map((f) => f.base);
     let lastStep = Date.now();
     let doneAt = 0;
