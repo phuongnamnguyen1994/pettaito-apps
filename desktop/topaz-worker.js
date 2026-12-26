@@ -9,6 +9,9 @@ const os = require("os");
 const path = require("path");
 const HIDDEN = require("./hidden-wc");
 const evoto = require("./evoto");
+const variant = require("./variant.json");
+
+const TEN = variant.hubName || variant.name; // PetTaiTo / ClickOn, để ghi vào câu báo lỗi
 
 const SITE = "https://pettaito.com";
 const API = `${SITE}/api/aiclickon/topaz-web`;
@@ -90,13 +93,13 @@ async function tick() {
             try {
               await (tool === "cato" ? runCat(job) : tool === "canva" ? runCanva(job) : tool === "evoto" ? evoto.run(job, api, report) : lo.length > 1 ? runLo(lo) : run(job));
             } catch (e) {
-              for (const j of lo) await report(j.id, { error: `App ClickOn lỗi khi chạy ${NAME[tool]}: ${e && e.message ? e.message : e}` });
+              for (const j of lo) await report(j.id, { error: `App ${TEN} lỗi khi chạy ${NAME[tool]}: ${e && e.message ? e.message : e}` });
             }
             for (const j of sau) {
               try {
                 await (j.tool === "evoto" ? evoto.run(j, api, report) : j.tool === "canva" ? runCanva(j) : run(j));
               } catch (e) {
-                await report(j.id, { error: `App ClickOn lỗi: ${e && e.message ? e.message : e}` });
+                await report(j.id, { error: `App ${TEN} lỗi: ${e && e.message ? e.message : e}` });
               }
             }
             running[tool]--;
@@ -413,7 +416,7 @@ async function run(job) {
   try {
     await report(job.id, { step: "đang mở Topaz Web ẩn" });
     await w.loadURL("https://app.topazlabs.com/").catch(() => {});
-    if (webTools.isLogin(wc.getURL())) return report(job.id, { error: "Topaz Web trong app ClickOn chưa đăng nhập: anh mở Topaz Web (icon trên Dock) đăng nhập 1 lần, rồi giao lại" });
+    if (webTools.isLogin(wc.getURL())) return report(job.id, { error: `Topaz Web trong app ${TEN} chưa đăng nhập: anh mở Topaz Web đăng nhập 1 lần, rồi giao lại` });
 
     // chờ trang Topaz hiện xong rồi mới bấm
     for (let i = 0; i < 40; i++) {
@@ -554,7 +557,7 @@ async function runLo(jobs) {
     if (webTools.isLogin(wc.getURL())) {
       for (const j of jobs) {
         xong.add(j.id);
-        await report(j.id, { error: "Topaz Web trong app ClickOn chưa đăng nhập: anh mở Topaz Web (icon trên Dock) đăng nhập 1 lần, rồi giao lại" });
+        await report(j.id, { error: `Topaz Web trong app ${TEN} chưa đăng nhập: anh mở Topaz Web đăng nhập 1 lần, rồi giao lại` });
       }
       return;
     }
@@ -766,14 +769,14 @@ async function runCat(job) {
   const sr = await api(`?src=${encodeURIComponent(job.id)}`);
   if (!sr.ok) return report(job.id, { error: "App không tải được ảnh gốc từ pettaito.com để cắt ô" });
   let img = nativeImage.createFromBuffer(Buffer.from(await sr.arrayBuffer()));
-  if (img.isEmpty()) return report(job.id, { error: "App ClickOn không đọc được ảnh gốc để cắt ô (chỉ đọc JPG / PNG): anh xuất ảnh sang JPG hoặc PNG rồi chạy lại" });
+  if (img.isEmpty()) return report(job.id, { error: `App ${TEN} không đọc được ảnh gốc để cắt ô (chỉ đọc JPG / PNG): anh xuất ảnh sang JPG hoặc PNG rồi chạy lại` });
   const sz = img.getSize();
   if (job.W && job.H && (sz.width !== job.W || sz.height !== job.H))
     return report(job.id, { error: `App đọc ảnh ra ${sz.width}×${sz.height}, khác cỡ máy chủ đọc ${job.W}×${job.H}: chưa cắt ô` });
   const o = Array.isArray(job.o) ? job.o : [];
   for (let i = 0; i < o.length; i++) {
     const [x, y, width, height] = o[i].r;
-    await report(job.id, { step: `app ClickOn đang cắt ô ${i + 1}/${o.length} trên Mac` });
+    await report(job.id, { step: `app ${TEN} đang cắt ô ${i + 1}/${o.length} trên Mac` });
     const jpg = img.crop({ x, y, width, height }).toJPEG(95);
     if (!jpg || !jpg.length) return report(job.id, { error: `App cắt ô ${i + 1} ra ảnh rỗng` });
     let ok = false;

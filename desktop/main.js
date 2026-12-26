@@ -756,9 +756,12 @@ app.whenReady().then(() => {
   buildTray();
   // Topaz Web chạy ẩn (tự upscale cho Claude / Văn Phòng): chạy ở nơi giữ đăng nhập Topaz.
   // Mac có app con Topaz Web -> giữ app con đó chạy nền; máy khác -> chạy ngay trong app chính.
-  if (variant.slug === "clickon") {
+  // App PetTaiTo trên Mac cũng nhận việc (anh Nam 26/12: máy anh chỉ có app PetTaiTo, tách nền gửi đi không ai làm),
+  // chỉ khi máy này đã từng mở AI ClickOn: người chỉ chat thì không chạy thêm app nền.
+  if (variant.slug === "clickon" || subHub.has("topaz")) {
     if (subHub.has("topaz")) {
-      const keep = () => subHub.background("topaz");
+      const dung = () => variant.slug === "clickon" || fs.existsSync(path.join(app.getPath("appData"), "AI ClickOn"));
+      const keep = () => dung() && subHub.background("topaz");
       setTimeout(keep, 8000);
       setInterval(keep, 5 * 60_000);
     } else require("./topaz-worker").start(webTools);
