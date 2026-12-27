@@ -17,13 +17,34 @@ const SITE = "https://pettaito.com";
 const API = `${SITE}/api/aiclickon/topaz-web`;
 const IDLE_MS = 10_000;
 const MAX_RUN_MS = 25 * 60_000;
+const TREO_MS = 3 * 60_000; // trang Topaz không trả lời lâu vậy = treo
 let webTools = null;
 let timer = null;
 let busy = false;
 let started = false;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const api = (q, opt) => session.fromPartition("persist:pettaito").fetch(API + (q || ""), { cache: "no-store", credentials: "include", ...(opt || {}) });
+/** chờ có hạn: quá giờ thì coi như hỏng. 27/12 việc upscale đứng im 17 phút tới khi mở lại app: 1 lệnh không bao giờ trả lời
+ *  là cả hàng việc đứng theo */
+const coHan = (p, ms, ten) => {
+  let t;
+  return Promise.race([p, new Promise((_, no) => (t = setTimeout(() => no(new Error(`${ten} quá ${Math.round(ms / 1000)} giây không trả lời`)), ms)))]).finally(() => clearTimeout(t));
+};
+const JS_MS = 7 * 60_000; // lâu nhất là đưa ảnh vào Topaz (tự chờ tối đa ~5,5 phút)
+/** mọi lệnh chạy trong cửa sổ ẩn đều có hạn; trang bị sập thì trả lỗi ngay */
+function canhCuaSo(wc) {
+  const goc = wc.executeJavaScript.bind(wc);
+  let sap = null;
+  const chet = new Promise((_, no) => (sap = no));
+  chet.catch(() => {});
+  wc.once("render-process-gone", (_e, d) => sap(new Error(`cửa sổ ẩn bị sập (${(d && d.reason) || "?"})`)));
+  wc.executeJavaScript = (code, user, ms) => coHan(Promise.race([goc(code, user), chet]), ms || JS_MS, "Cửa sổ ẩn");
+}
+const lenh = (dbg, ten, a) => coHan(dbg.sendCommand(ten, a), 15_000, "Cú bấm");
+const taiTrang = (w, url) => coHan(w.loadURL(url), 60_000, "Trang web").catch(() => {});
+// hỏi máy chủ cũng có hạn: gửi ảnh 15 phút, còn lại 3 phút
+const api = (q, { lau, ...opt } = {}) =>
+  session.fromPartition("persist:pettaito").fetch(API + (q || ""), { cache: "no-store", credentials: "include", signal: AbortSignal.timeout((lau ? 15 : 3) * 60_000), ...opt });
 
 async function report(id, fields, file) {
   const fd = new FormData();
@@ -31,7 +52,7 @@ async function report(id, fields, file) {
   for (const [k, v] of Object.entries(fields || {})) fd.set(k, String(v));
   if (file) fd.set("file", new Blob([file.bytes], { type: file.type }), file.name);
   try {
-    const r = await api("", { method: "POST", body: fd });
+    const r = await api("", { method: "POST", body: fd, lau: !!file });
     return r.ok;
   } catch {
     return false;
@@ -262,11 +283,11 @@ async function realClick(wc, sel) {
   try {
     if (!dbg.isAttached()) dbg.attach("1.3");
     const ev = { x: Math.round(p.x), y: Math.round(p.y), button: "left", clickCount: 1, pointerType: "mouse" };
-    await dbg.sendCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x: ev.x, y: ev.y });
+    await lenh(dbg, "Input.dispatchMouseEvent", { type: "mouseMoved", x: ev.x, y: ev.y });
     await sleep(120);
-    await dbg.sendCommand("Input.dispatchMouseEvent", { ...ev, type: "mousePressed" });
+    await lenh(dbg, "Input.dispatchMouseEvent", { ...ev, type: "mousePressed" });
     await sleep(60);
-    await dbg.sendCommand("Input.dispatchMouseEvent", { ...ev, type: "mouseReleased" });
+    await lenh(dbg, "Input.dispatchMouseEvent", { ...ev, type: "mouseReleased" });
   } catch {
     // dự phòng: sự kiện chuột của Electron (cũng là sự kiện thật với trang)
     wc.sendInputEvent({ type: "mouseMove", x: Math.round(p.x), y: Math.round(p.y) });
@@ -354,7 +375,7 @@ async function realType(wc, sel, text) {
   try {
     const dbg = wc.debugger;
     if (!dbg.isAttached()) dbg.attach("1.3");
-    await dbg.sendCommand("Input.insertText", { text });
+    await lenh(dbg, "Input.insertText", { text });
   } catch {
     await wc
       .executeJavaScript(
@@ -477,11 +498,12 @@ async function run(job) {
   });
   const wc = w.webContents;
   HIDDEN.add(wc.id);
+  canhCuaSo(wc);
   wc.setAudioMuted(true);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pt-tzw-"));
   try {
     await report(job.id, { step: "đang mở Topaz Web ẩn" });
-    await w.loadURL("https://app.topazlabs.com/").catch(() => {});
+    await taiTrang(w, "https://app.topazlabs.com/");
     if (webTools.isLogin(wc.getURL())) return report(job.id, { error: `Topaz Web trong app ${TEN} chưa đăng nhập: anh mở Topaz Web đăng nhập 1 lần, rồi giao lại` });
 
     // chờ trang Topaz hiện xong rồi mới bấm
@@ -505,10 +527,15 @@ async function run(job) {
     // chờ xong
     let st = null;
     let lastStep = Date.now();
+    let nghe = Date.now();
     while (Date.now() - t0 < MAX_RUN_MS) {
       await sleep(3000);
-      st = await wc.executeJavaScript(STATE, true).catch(() => null);
-      if (!st) continue;
+      st = await wc.executeJavaScript(STATE, true, 45_000).catch(() => null);
+      if (!st) {
+        if (Date.now() - nghe > TREO_MS) return report(job.id, { error: "Cửa sổ Topaz Web chạy ẩn bị treo, giao lại việc này là chạy lại" });
+        continue;
+      }
+      nghe = Date.now();
       if (st.fail) return report(job.id, { error: `Topaz Web báo: ${st.fail}` });
       if (st.done && st.dl) break;
       if (Date.now() - lastStep > 30_000) {
@@ -631,6 +658,7 @@ async function runLo(jobs) {
   const w = new BrowserWindow({ show: false, width: 1440, height: 960, webPreferences: { partition: "persist:web-topaz", backgroundThrottling: false, spellcheck: false } });
   const wc = w.webContents;
   HIDDEN.add(wc.id);
+  canhCuaSo(wc);
   wc.setAudioMuted(true);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pt-tzw-"));
   const xong = new Set();
@@ -639,7 +667,7 @@ async function runLo(jobs) {
   let leTung = false; // lô không chạy được -> chạy lại từng ô như cũ
   const lam = async () => {
     await all("đang mở Topaz Web ẩn");
-    await w.loadURL("https://app.topazlabs.com/").catch(() => {});
+    await taiTrang(w, "https://app.topazlabs.com/");
     if (webTools.isLogin(wc.getURL())) {
       for (const j of jobs) {
         xong.add(j.id);
@@ -667,10 +695,16 @@ async function runLo(jobs) {
     const names = files.map((f) => f.base);
     let lastStep = Date.now();
     let doneAt = 0;
+    let nghe = Date.now(); // lần cuối trang Topaz còn trả lời
     while (Date.now() - t0 < MAX_RUN_MS && xong.size < n) {
       await sleep(4000);
-      const fd = await wc.executeJavaScript(`${FEED}(${JSON.stringify(names)}, ${since})`, true).catch(() => null);
-      if (!fd) continue;
+      const fd = await wc.executeJavaScript(`${FEED}(${JSON.stringify(names)}, ${since})`, true, 45_000).catch(() => null);
+      if (!fd) {
+        // trang Topaz đứng hẳn: bỏ cửa sổ này, chạy lại các ô còn thiếu bằng cửa sổ mới
+        if (Date.now() - nghe > TREO_MS) break;
+        continue;
+      }
+      nghe = Date.now();
       for (let i = 0; i < n; i++) {
         const j = jobs[i];
         const it = fd[names[i]];
@@ -694,7 +728,7 @@ async function runLo(jobs) {
         conGui++;
         gui = gui.then(() => guiO(j.id, out, path.basename(fp))).finally(() => conGui--);
       }
-      const st = await wc.executeJavaScript(STATE, true).catch(() => null);
+      const st = await wc.executeJavaScript(STATE, true, 45_000).catch(() => null);
       if (st && st.fail) break;
       if (st && st.done && !doneAt) doneAt = Date.now();
       if (doneAt && Date.now() - doneAt > 90_000) break; // trang báo xong hết mà sổ việc thiếu ô: các ô thiếu chạy lại từng ô
@@ -781,11 +815,12 @@ async function runCanva(job) {
   const w = new BrowserWindow({ show: false, width: 1440, height: 960, webPreferences: { partition: "persist:web-canva", backgroundThrottling: false, spellcheck: false } });
   const wc = w.webContents;
   HIDDEN.add(wc.id);
+  canhCuaSo(wc);
   wc.setAudioMuted(true);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pt-cva-"));
   try {
     await report(job.id, { step: "đang mở Canva ẩn" });
-    await w.loadURL("https://www.canva.com/features/background-remover/").catch(() => {});
+    await taiTrang(w, "https://www.canva.com/features/background-remover/");
     const one = { name, type, b64: bytes.toString("base64") };
     // 1) đưa thẳng vào ô chọn file của trang (không bấm nút Upload), chờ trang có ô chọn file
     let r1 = "none";
