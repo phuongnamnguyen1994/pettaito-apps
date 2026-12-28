@@ -51,12 +51,16 @@ const newer = (a, b) => {
 };
 const enabled = () => app.isPackaged || !!process.env.PT_UPDATE_API;
 
+// Mọi lần hỏi / tải đều có hạn (28/12): máy ngủ hoặc đổi mạng giữa chừng thì kết nối treo mãi không báo lỗi, `running` không bao giờ xong
+// -> mọi lần kiểm tra sau và cả nút "Cập nhật" đều chỉ chờ lượt treo đó, phải thoát hẳn app mới hết.
+const HOI_MS = 30_000;
+const IM_MS = 60_000; // đang tải mà 60 giây không nhận thêm gì = đứt, tải lại
 /** Bản mới nhất trên GitHub: { version, url, size } (size có thể không biết) */
 async function latest() {
   const want = assetName(appName);
   // 1) API GitHub (biết sẵn dung lượng file)
   try {
-    const r = await net.fetch(`${API}/releases/latest`, { headers: { Accept: "application/vnd.github+json" }, cache: "no-store" });
+    const r = await net.fetch(`${API}/releases/latest`, { headers: { Accept: "application/vnd.github+json" }, cache: "no-store", signal: AbortSignal.timeout(HOI_MS) });
     if (r.ok) {
       const rel = await r.json();
       const version = String(rel.tag_name || "").replace(/^v/, "");
@@ -66,7 +70,7 @@ async function latest() {
   } catch {}
   if (process.env.PT_UPDATE_API) return null;
   // 2) API hết lượt (nhiều máy chung 1 mạng văn phòng): đọc trang releases/latest -> chuyển tới /tag/vX.Y.Z
-  const r = await net.fetch(`https://github.com/${REPO}/releases/latest`, { cache: "no-store" });
+  const r = await net.fetch(`https://github.com/${REPO}/releases/latest`, { cache: "no-store", signal: AbortSignal.timeout(HOI_MS) });
   const m = /\/releases\/tag\/v?([\d.]+)/.exec(r.url || "");
   if (!m) return null;
   return { version: m[1], url: `https://github.com/${REPO}/releases/download/v${m[1]}/${want}`, size: 0 };
@@ -86,7 +90,22 @@ async function download(info) {
   const want = assetName(appName);
   const file = path.join(os.tmpdir(), `pt-update-${info.version}-${want}`);
   if (info.size && fs.existsSync(file) && fs.statSync(file).size === info.size) return file;
-  const res = await net.fetch(info.url, { cache: "no-store" });
+  const dung = new AbortController();
+  let canh = null;
+  const song = () => {
+    clearTimeout(canh);
+    canh = setTimeout(() => dung.abort(new Error("tải im quá lâu")), IM_MS);
+  };
+  song();
+  try {
+    return await tai(info, file, dung.signal, song);
+  } finally {
+    clearTimeout(canh);
+  }
+}
+
+async function tai(info, file, signal, song) {
+  const res = await net.fetch(info.url, { cache: "no-store", signal });
   if (!res.ok || !res.body) return null; // bản mới chưa đăng xong file
   const total = info.size || Number(res.headers.get("content-length")) || 0;
   downloading = { version: info.version, pct: 0 };
@@ -95,6 +114,7 @@ async function download(info) {
   let lastPct = -1;
   const count = new Transform({
     transform(chunk, _enc, cb) {
+      song();
       got += chunk.length;
       const pct = total ? Math.floor((got / total) * 100) : 0;
       if (pct - lastPct >= 10 || (pct === 100 && lastPct !== 100)) {
@@ -107,7 +127,7 @@ async function download(info) {
   });
   const tmp = file + ".part";
   // ghi dần từng phần ra ổ đĩa, không giữ cả file trong bộ nhớ -> app không bị đứng khi tải
-  await pipeline(Readable.fromWeb(res.body), count, fs.createWriteStream(tmp));
+  await pipeline(Readable.fromWeb(res.body), count, fs.createWriteStream(tmp), { signal });
   const size = (await fs.promises.stat(tmp)).size;
   if (total && size !== total) return null;
   await fs.promises.rename(tmp, file);
@@ -121,6 +141,7 @@ async function run(manual) {
     const info = await latest();
     if (!info || !info.version) {
       if (manual) notify({ title: appName, body: "Chưa kết nối được máy chủ cập nhật. Thử lại sau ít phút." });
+      scheduleRetry();
       return;
     }
     if (!newer(info.version, app.getVersion())) {
