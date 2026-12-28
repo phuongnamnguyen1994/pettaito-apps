@@ -421,6 +421,31 @@ async function chonWorkflow(wc, name, slug) {
   return { ok: false, lab: `tab đang có: ${f.tabs.join(", ")}` };
 }
 
+/**
+ * Mở đúng tab Upscaler và BIẾT CHẮC đã sang tab đó. 28/12: bấm tab một lần rồi đi tiếp, tab không đổi nên trang vẫn ở
+ * Upscaler khác, không có ô Model của Bloom 2 → hỏng cả tấm. Dấu hiệu chắc nhất là ô Model riêng của tab (o).
+ * Tab không nằm sẵn trên trang (Topaz đẩy vào "More") thì tìm trong More.
+ */
+async function moTab(wc, ten, slug, o, lan, ms) {
+  const co = async () => o in (await wc.executeJavaScript(LABELS, true).catch(() => ({})));
+  const cho = async (t) => {
+    for (const h = Date.now() + t; Date.now() < h; await sleep(500)) if (await co()) return true;
+    return co();
+  };
+  if (await co()) return true;
+  for (let i = 0; i < lan; i++) {
+    if (!(await realClick(wc, `[data-testid=workflow-tab-${slug}]`))) await chonWorkflow(wc, ten, slug);
+    if (await cho(ms)) return true;
+  }
+  return false;
+}
+/** trang đang có gì, để câu báo lỗi nói rõ vì sao */
+const TRANG = `(() => {
+  const seen = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const l = (s, n) => [...document.querySelectorAll(s)].filter(seen).map((e) => e.dataset.testid.slice(n)).filter((x) => !/^(option|popup)/.test(x)).slice(0, 12).join(', ') || 'không có';
+  return 'tab: ' + l('[data-testid^=workflow-tab-]', 13) + '; ô: ' + l('[data-testid^=param-]', 6);
+})()`;
+
 /** chọn đủ cài đặt; trả { ok, lab } (lab = chữ trên các chip, để báo lỗi rõ) */
 async function setupTopaz(wc, job) {
   if (job.workflow) {
@@ -433,13 +458,22 @@ async function setupTopaz(wc, job) {
     return { ok: true, lab: c.lab, name };
   }
   const creative = CREATIVE.has(job.model);
-  const tab = creative ? "workflow-tab-creative-upscaler" : "workflow-tab-standard-upscaler";
+  const tab = creative ? ["Creative Upscaler", "creative-upscaler", "param-creative-model"] : ["Standard Upscaler", "standard-upscaler", "param-select-model"];
   const S = Number(job.scale);
   // chọn tab trước khi đưa ảnh vào (đổi tab sau có thể làm mất ảnh)
-  await realClick(wc, `[data-testid=${tab}]`);
-  await sleep(600);
-  const r = String(await wc.executeJavaScript(`${UPLOAD}(${JSON.stringify(job.__files || job.__file)})`, true));
+  await moTab(wc, ...tab, 2, 2500);
+  const dua = async () => String(await wc.executeJavaScript(`${UPLOAD}(${JSON.stringify(job.__files || job.__file)})`, true));
+  let r = await dua();
   if (r.startsWith("loi|")) return { err: r.slice(4) };
+  // có trang chỉ hiện ô cài đặt sau khi nhận ảnh: soát lại, còn sai tab thì đổi tab rồi đưa ảnh vào lại
+  if (!(await moTab(wc, ...tab, 0, 0)) && (await sleep(2500), !(await moTab(wc, ...tab, 0, 0)))) {
+    if (!(await moTab(wc, ...tab, 3, 5000)))
+      return { ok: false, mo: true, lab: `không mở được ${tab[0]}; ${await wc.executeJavaScript(TRANG, true).catch(() => "?")}`, name: MODEL_NAME[job.model] };
+    if (await wc.executeJavaScript(`(() => { const b = document.querySelector('[data-testid=submit-button]'); return !b || b.disabled; })()`, true).catch(() => true)) {
+      r = await dua();
+      if (r.startsWith("loi|")) return { err: r.slice(4) };
+    }
+  }
   const YES = /^(yes|on)$/i;
   const NO = /^(no|off)$/i;
   const yn = (v) => (v ? [["yes", "on", "true"], YES] : [["no", "off", "false"], NO]);
@@ -512,7 +546,14 @@ async function run(job) {
       await sleep(1000);
     }
     job.__file = { b64: bytes.toString("base64"), name, type };
-    const set = await setupTopaz(wc, job);
+    let set = await setupTopaz(wc, job);
+    if (!set.err && !set.ok) {
+      // trang tải dở hay hiện thiếu ô: mở lại trang sạch rồi chọn lại 1 lần trước khi báo lỗi (chưa bấm chạy nên không tốn gì)
+      await report(job.id, { step: "Topaz Web hiện thiếu ô, đang mở lại trang" });
+      await taiTrang(w, "https://app.topazlabs.com/");
+      for (let i = 0; i < 40 && !(await wc.executeJavaScript(`!!document.querySelector('[data-testid^=workflow-tab-]')`, true).catch(() => false)); i++) await sleep(1000);
+      set = await setupTopaz(wc, job);
+    }
     delete job.__file;
     if (set.err) return report(job.id, { error: set.err });
     // chọn sai cài đặt thì dừng trước khi bấm chạy (không tốn credit Topaz Web)
