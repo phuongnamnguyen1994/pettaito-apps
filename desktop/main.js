@@ -715,6 +715,8 @@ claudeLocal.setup();
 ipcMain.handle("pt:focused", () => !!win && win.isVisible() && win.isFocused());
 
 app.whenReady().then(() => {
+  // Windows: bản mới đã tải sẵn từ lần trước -> cài rồi tự mở lại (đang mở bằng link đăng nhập thì để lần sau)
+  if (app.hasSingleInstanceLock() && !process.argv.some((a) => a.startsWith(`${SCHEME}://`)) && updater.installPending(variant.name)) return;
   // menu tối giản (giữ phím tắt copy / paste / zoom / reload)
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([

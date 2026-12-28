@@ -224,6 +224,40 @@ function install(name) {
   return true;
 }
 
+/**
+ * Windows: mở app mà bản mới đã tải sẵn từ lần trước thì cài luôn rồi mở lại (28/12).
+ * Vì sao: bấm X là app chạy nền, còn tắt máy thì Windows đóng app thẳng (không có "before-quit"),
+ * nên "cài khi thoát app" gần như không bao giờ chạy, có máy kẹt ở bản đầu tháng 12.
+ * Mỗi bản chỉ tự cài 1 lần: cài hỏng thì app vẫn mở bản cũ như thường, không lặp mãi.
+ * Trả về true = đang cài, app sắp đóng.
+ */
+function installPending(name) {
+  if (process.platform !== "win32" || !app.isPackaged) return false;
+  try {
+    const want = assetName(name);
+    const dir = os.tmpdir();
+    let best = null;
+    for (const f of fs.readdirSync(dir)) {
+      // file đang tải dở có đuôi .part nên không lọt vào đây
+      const m = /^pt-update-(\d+\.\d+\.\d+)-(.+)$/.exec(f);
+      if (m && m[2] === want && newer(m[1], app.getVersion()) && (!best || newer(m[1], best.version))) best = { version: m[1], file: path.join(dir, f) };
+    }
+    if (!best) return false;
+    const mark = path.join(app.getPath("userData"), "da-tu-cai.txt");
+    let done = "";
+    try {
+      done = fs.readFileSync(mark, "utf8").trim();
+    } catch {}
+    if (done === best.version) return false;
+    fs.writeFileSync(mark, best.version); // không ghi được thì vào catch, không cài, để khỏi lặp
+    ready = best;
+    return install(name);
+  } catch (e) {
+    console.error("install pending failed", e);
+    return false;
+  }
+}
+
 function start(name, cb) {
   appName = name || appName;
   onChange = cb || onChange;
@@ -234,6 +268,7 @@ function start(name, cb) {
 module.exports = {
   start,
   install,
+  installPending,
   checkNow,
   updateNow,
   hasUpdate: () => ready,
