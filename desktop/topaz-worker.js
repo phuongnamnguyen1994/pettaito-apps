@@ -17,13 +17,34 @@ const SITE = "https://pettaito.com";
 const API = `${SITE}/api/aiclickon/topaz-web`;
 const IDLE_MS = 10_000;
 const MAX_RUN_MS = 25 * 60_000;
+const TREO_MS = 3 * 60_000; // trang Topaz không trả lời lâu vậy = treo
 let webTools = null;
 let timer = null;
 let busy = false;
 let started = false;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const api = (q, opt) => session.fromPartition("persist:pettaito").fetch(API + (q || ""), { cache: "no-store", credentials: "include", ...(opt || {}) });
+/** chờ có hạn: quá giờ thì coi như hỏng. 27/12 việc upscale đứng im 17 phút tới khi mở lại app: 1 lệnh không bao giờ trả lời
+ *  là cả hàng việc đứng theo */
+const coHan = (p, ms, ten) => {
+  let t;
+  return Promise.race([p, new Promise((_, no) => (t = setTimeout(() => no(new Error(`${ten} quá ${Math.round(ms / 1000)} giây không trả lời`)), ms)))]).finally(() => clearTimeout(t));
+};
+const JS_MS = 7 * 60_000; // lâu nhất là đưa ảnh vào Topaz (tự chờ tối đa ~5,5 phút)
+/** mọi lệnh chạy trong cửa sổ ẩn đều có hạn; trang bị sập thì trả lỗi ngay */
+function canhCuaSo(wc) {
+  const goc = wc.executeJavaScript.bind(wc);
+  let sap = null;
+  const chet = new Promise((_, no) => (sap = no));
+  chet.catch(() => {});
+  wc.once("render-process-gone", (_e, d) => sap(new Error(`cửa sổ ẩn bị sập (${(d && d.reason) || "?"})`)));
+  wc.executeJavaScript = (code, user, ms) => coHan(Promise.race([goc(code, user), chet]), ms || JS_MS, "Cửa sổ ẩn");
+}
+const lenh = (dbg, ten, a) => coHan(dbg.sendCommand(ten, a), 15_000, "Cú bấm");
+const taiTrang = (w, url) => coHan(w.loadURL(url), 60_000, "Trang web").catch(() => {});
+// hỏi máy chủ cũng có hạn: gửi ảnh 15 phút, còn lại 3 phút
+const api = (q, { lau, ...opt } = {}) =>
+  session.fromPartition("persist:pettaito").fetch(API + (q || ""), { cache: "no-store", credentials: "include", signal: AbortSignal.timeout((lau ? 15 : 3) * 60_000), ...opt });
 
 async function report(id, fields, file) {
   const fd = new FormData();
@@ -31,7 +52,7 @@ async function report(id, fields, file) {
   for (const [k, v] of Object.entries(fields || {})) fd.set(k, String(v));
   if (file) fd.set("file", new Blob([file.bytes], { type: file.type }), file.name);
   try {
-    const r = await api("", { method: "POST", body: fd });
+    const r = await api("", { method: "POST", body: fd, lau: !!file });
     return r.ok;
   } catch {
     return false;
@@ -214,9 +235,36 @@ const FEED = `(async (names, since) => {
   })(f);
   return out;
 })`;
-const GET_OUT = `(async (id, fn) => {
-  const b = await fetch('/api/files/' + id, { cache: 'no-store' }).then((r) => (r.ok ? r.blob() : null));
-  if (!b || !b.size) return 'loi';
+// 26/12 (anh Nam "qa lâu"): mạng gửi lên chậm thì mỗi ô PNG ~18MB mất 4–5 phút. Nén ô trước khi gửi, kiểu = 'webp' (không mất
+// điểm ảnh nào, nhẹ hơn ~30%) hoặc 'jpeg' chất lượng 100 (lệch tối đa vài mức / 255, nhẹ bằng nửa, chỉ dùng khi mạng rất chậm).
+// Ô có trong suốt, 16 bit hoặc hệ màu khác sRGB thì giữ nguyên file của Topaz; nén hỏng hay không nhẹ hơn cũng giữ nguyên.
+const NEN = `async (b, kieu) => {
+  try {
+    const h = new Uint8Array(await b.slice(0, 4096).arrayBuffer());
+    if (h[0] !== 0x89 || h[1] !== 0x50 || h[24] !== 8 || (h[25] !== 2 && h[25] !== 6)) return b;
+    const t = new TextDecoder('latin1').decode(h);
+    const icc = t.indexOf('iCCP');
+    if (t.includes('tRNS') || (icc > 0 && !/^sRGB/i.test(t.slice(icc + 4)))) return b;
+    const im = await createImageBitmap(b, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+    const c = new OffscreenCanvas(im.width, im.height);
+    const x = c.getContext('2d');
+    x.drawImage(im, 0, 0);
+    im.close();
+    if (h[25] === 6)
+      for (let y = 0; y < c.height; y += 512) {
+        const d = x.getImageData(0, y, c.width, Math.min(512, c.height - y)).data;
+        for (let i = 3; i < d.length; i += 4) if (d[i] !== 255) return b;
+      }
+    const type = 'image/' + kieu;
+    const o = await c.convertToBlob({ type, quality: 1 });
+    return o.type === type && o.size < b.size * 0.95 ? o : b;
+  } catch { return b; }
+}`;
+const GET_OUT = `(async (id, fn, kieu) => {
+  const g = await fetch('/api/files/' + id, { cache: 'no-store' }).then((r) => (r.ok ? r.blob() : null));
+  if (!g || !g.size) return 'loi';
+  const b = await (${NEN})(g, kieu);
+  if (b !== g) fn = fn.replace(/\\.\\w+$/, '') + (kieu === 'jpeg' ? '.jpg' : '.webp');
   const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = fn; document.body.appendChild(a); a.click(); a.remove();
   return 'ok|' + b.size;
 })`;
@@ -235,11 +283,11 @@ async function realClick(wc, sel) {
   try {
     if (!dbg.isAttached()) dbg.attach("1.3");
     const ev = { x: Math.round(p.x), y: Math.round(p.y), button: "left", clickCount: 1, pointerType: "mouse" };
-    await dbg.sendCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x: ev.x, y: ev.y });
+    await lenh(dbg, "Input.dispatchMouseEvent", { type: "mouseMoved", x: ev.x, y: ev.y });
     await sleep(120);
-    await dbg.sendCommand("Input.dispatchMouseEvent", { ...ev, type: "mousePressed" });
+    await lenh(dbg, "Input.dispatchMouseEvent", { ...ev, type: "mousePressed" });
     await sleep(60);
-    await dbg.sendCommand("Input.dispatchMouseEvent", { ...ev, type: "mouseReleased" });
+    await lenh(dbg, "Input.dispatchMouseEvent", { ...ev, type: "mouseReleased" });
   } catch {
     // dự phòng: sự kiện chuột của Electron (cũng là sự kiện thật với trang)
     wc.sendInputEvent({ type: "mouseMove", x: Math.round(p.x), y: Math.round(p.y) });
@@ -327,7 +375,7 @@ async function realType(wc, sel, text) {
   try {
     const dbg = wc.debugger;
     if (!dbg.isAttached()) dbg.attach("1.3");
-    await dbg.sendCommand("Input.insertText", { text });
+    await lenh(dbg, "Input.insertText", { text });
   } catch {
     await wc
       .executeJavaScript(
@@ -373,6 +421,31 @@ async function chonWorkflow(wc, name, slug) {
   return { ok: false, lab: `tab đang có: ${f.tabs.join(", ")}` };
 }
 
+/**
+ * Mở đúng tab Upscaler và BIẾT CHẮC đã sang tab đó. 28/12: bấm tab một lần rồi đi tiếp, tab không đổi nên trang vẫn ở
+ * Upscaler khác, không có ô Model của Bloom 2 → hỏng cả tấm. Dấu hiệu chắc nhất là ô Model riêng của tab (o).
+ * Tab không nằm sẵn trên trang (Topaz đẩy vào "More") thì tìm trong More.
+ */
+async function moTab(wc, ten, slug, o, lan, ms) {
+  const co = async () => o in (await wc.executeJavaScript(LABELS, true).catch(() => ({})));
+  const cho = async (t) => {
+    for (const h = Date.now() + t; Date.now() < h; await sleep(500)) if (await co()) return true;
+    return co();
+  };
+  if (await co()) return true;
+  for (let i = 0; i < lan; i++) {
+    if (!(await realClick(wc, `[data-testid=workflow-tab-${slug}]`))) await chonWorkflow(wc, ten, slug);
+    if (await cho(ms)) return true;
+  }
+  return false;
+}
+/** trang đang có gì, để câu báo lỗi nói rõ vì sao */
+const TRANG = `(() => {
+  const seen = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const l = (s, n) => [...document.querySelectorAll(s)].filter(seen).map((e) => e.dataset.testid.slice(n)).filter((x) => !/^(option|popup)/.test(x)).slice(0, 12).join(', ') || 'không có';
+  return 'tab: ' + l('[data-testid^=workflow-tab-]', 13) + '; ô: ' + l('[data-testid^=param-]', 6);
+})()`;
+
 /** chọn đủ cài đặt; trả { ok, lab } (lab = chữ trên các chip, để báo lỗi rõ) */
 async function setupTopaz(wc, job) {
   if (job.workflow) {
@@ -385,13 +458,22 @@ async function setupTopaz(wc, job) {
     return { ok: true, lab: c.lab, name };
   }
   const creative = CREATIVE.has(job.model);
-  const tab = creative ? "workflow-tab-creative-upscaler" : "workflow-tab-standard-upscaler";
+  const tab = creative ? ["Creative Upscaler", "creative-upscaler", "param-creative-model"] : ["Standard Upscaler", "standard-upscaler", "param-select-model"];
   const S = Number(job.scale);
   // chọn tab trước khi đưa ảnh vào (đổi tab sau có thể làm mất ảnh)
-  await realClick(wc, `[data-testid=${tab}]`);
-  await sleep(600);
-  const r = String(await wc.executeJavaScript(`${UPLOAD}(${JSON.stringify(job.__files || job.__file)})`, true));
+  await moTab(wc, ...tab, 2, 2500);
+  const dua = async () => String(await wc.executeJavaScript(`${UPLOAD}(${JSON.stringify(job.__files || job.__file)})`, true));
+  let r = await dua();
   if (r.startsWith("loi|")) return { err: r.slice(4) };
+  // có trang chỉ hiện ô cài đặt sau khi nhận ảnh: soát lại, còn sai tab thì đổi tab rồi đưa ảnh vào lại
+  if (!(await moTab(wc, ...tab, 0, 0)) && (await sleep(2500), !(await moTab(wc, ...tab, 0, 0)))) {
+    if (!(await moTab(wc, ...tab, 3, 5000)))
+      return { ok: false, mo: true, lab: `không mở được ${tab[0]}; ${await wc.executeJavaScript(TRANG, true).catch(() => "?")}`, name: MODEL_NAME[job.model] };
+    if (await wc.executeJavaScript(`(() => { const b = document.querySelector('[data-testid=submit-button]'); return !b || b.disabled; })()`, true).catch(() => true)) {
+      r = await dua();
+      if (r.startsWith("loi|")) return { err: r.slice(4) };
+    }
+  }
   const YES = /^(yes|on)$/i;
   const NO = /^(no|off)$/i;
   const yn = (v) => (v ? [["yes", "on", "true"], YES] : [["no", "off", "false"], NO]);
@@ -450,11 +532,12 @@ async function run(job) {
   });
   const wc = w.webContents;
   HIDDEN.add(wc.id);
+  canhCuaSo(wc);
   wc.setAudioMuted(true);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pt-tzw-"));
   try {
     await report(job.id, { step: "đang mở Topaz Web ẩn" });
-    await w.loadURL("https://app.topazlabs.com/").catch(() => {});
+    await taiTrang(w, "https://app.topazlabs.com/");
     if (webTools.isLogin(wc.getURL())) return report(job.id, { error: `Topaz Web trong app ${TEN} chưa đăng nhập: anh mở Topaz Web đăng nhập 1 lần, rồi giao lại` });
 
     // chờ trang Topaz hiện xong rồi mới bấm
@@ -463,7 +546,14 @@ async function run(job) {
       await sleep(1000);
     }
     job.__file = { b64: bytes.toString("base64"), name, type };
-    const set = await setupTopaz(wc, job);
+    let set = await setupTopaz(wc, job);
+    if (!set.err && !set.ok) {
+      // trang tải dở hay hiện thiếu ô: mở lại trang sạch rồi chọn lại 1 lần trước khi báo lỗi (chưa bấm chạy nên không tốn gì)
+      await report(job.id, { step: "Topaz Web hiện thiếu ô, đang mở lại trang" });
+      await taiTrang(w, "https://app.topazlabs.com/");
+      for (let i = 0; i < 40 && !(await wc.executeJavaScript(`!!document.querySelector('[data-testid^=workflow-tab-]')`, true).catch(() => false)); i++) await sleep(1000);
+      set = await setupTopaz(wc, job);
+    }
     delete job.__file;
     if (set.err) return report(job.id, { error: set.err });
     // chọn sai cài đặt thì dừng trước khi bấm chạy (không tốn credit Topaz Web)
@@ -478,10 +568,15 @@ async function run(job) {
     // chờ xong
     let st = null;
     let lastStep = Date.now();
+    let nghe = Date.now();
     while (Date.now() - t0 < MAX_RUN_MS) {
       await sleep(3000);
-      st = await wc.executeJavaScript(STATE, true).catch(() => null);
-      if (!st) continue;
+      st = await wc.executeJavaScript(STATE, true, 45_000).catch(() => null);
+      if (!st) {
+        if (Date.now() - nghe > TREO_MS) return report(job.id, { error: "Cửa sổ Topaz Web chạy ẩn bị treo, giao lại việc này là chạy lại" });
+        continue;
+      }
+      nghe = Date.now();
       if (st.fail) return report(job.id, { error: `Topaz Web báo: ${st.fail}` });
       if (st.done && st.dl) break;
       if (Date.now() - lastStep > 30_000) {
@@ -565,6 +660,23 @@ function choTai(wc, dir, ms) {
   });
 }
 
+/** tốc độ gửi đo ở ô gần nhất (byte / giây); chậm hơn CHAM thì ô sau nén mạnh hơn */
+let tocDo = 0;
+const CHAM = 300 * 1024;
+/** gửi 1 ô kết quả lên, rớt mạng thì gửi lại 1 lần trước khi báo lỗi (1 ô lỗi là hỏng cả ảnh) */
+async function guiO(id, bytes, name) {
+  const type = /\.jpe?g$/i.test(name) ? "image/jpeg" : /\.webp$/i.test(name) ? "image/webp" : "image/png";
+  for (let lan = 0; lan < 2; lan++) {
+    if (lan) await sleep(5000);
+    const t = Date.now();
+    if (await report(id, {}, { bytes, type, name })) {
+      tocDo = bytes.length / Math.max(0.5, (Date.now() - t) / 1000);
+      return;
+    }
+  }
+  await report(id, { error: "Gửi ảnh kết quả lên pettaito.com thất bại" });
+}
+
 async function runLo(jobs) {
   const t0 = Date.now();
   const n = jobs.length;
@@ -587,13 +699,16 @@ async function runLo(jobs) {
   const w = new BrowserWindow({ show: false, width: 1440, height: 960, webPreferences: { partition: "persist:web-topaz", backgroundThrottling: false, spellcheck: false } });
   const wc = w.webContents;
   HIDDEN.add(wc.id);
+  canhCuaSo(wc);
   wc.setAudioMuted(true);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pt-tzw-"));
   const xong = new Set();
+  let gui = Promise.resolve(); // hàng gửi ô lên web
+  let conGui = 0;
   let leTung = false; // lô không chạy được -> chạy lại từng ô như cũ
   const lam = async () => {
     await all("đang mở Topaz Web ẩn");
-    await w.loadURL("https://app.topazlabs.com/").catch(() => {});
+    await taiTrang(w, "https://app.topazlabs.com/");
     if (webTools.isLogin(wc.getURL())) {
       for (const j of jobs) {
         xong.add(j.id);
@@ -621,10 +736,16 @@ async function runLo(jobs) {
     const names = files.map((f) => f.base);
     let lastStep = Date.now();
     let doneAt = 0;
+    let nghe = Date.now(); // lần cuối trang Topaz còn trả lời
     while (Date.now() - t0 < MAX_RUN_MS && xong.size < n) {
       await sleep(4000);
-      const fd = await wc.executeJavaScript(`${FEED}(${JSON.stringify(names)}, ${since})`, true).catch(() => null);
-      if (!fd) continue;
+      const fd = await wc.executeJavaScript(`${FEED}(${JSON.stringify(names)}, ${since})`, true, 45_000).catch(() => null);
+      if (!fd) {
+        // trang Topaz đứng hẳn: bỏ cửa sổ này, chạy lại các ô còn thiếu bằng cửa sổ mới
+        if (Date.now() - nghe > TREO_MS) break;
+        continue;
+      }
+      nghe = Date.now();
       for (let i = 0; i < n; i++) {
         const j = jobs[i];
         const it = fd[names[i]];
@@ -637,20 +758,23 @@ async function runLo(jobs) {
         if (!it.id || !/complete/i.test(it.st)) continue;
         // tải kết quả ô này rồi gửi lên ngay
         const got = choTai(wc, tmpDir, 10 * 60_000);
-        const g = String(await wc.executeJavaScript(`${GET_OUT}(${JSON.stringify(it.id)}, ${JSON.stringify(it.fn)})`, true).catch(() => "loi"));
+        const kieu = tocDo && tocDo < CHAM ? "jpeg" : "webp";
+        const g = String(await wc.executeJavaScript(`${GET_OUT}(${JSON.stringify(it.id)}, ${JSON.stringify(it.fn)}, ${JSON.stringify(kieu)})`, true).catch(() => "loi"));
         if (!g.startsWith("ok")) continue; // lần sau thử lại
         const fp = await got;
         if (!fp) continue;
         const out = fs.readFileSync(fp);
-        const otype = /\.jpe?g$/i.test(fp) ? "image/jpeg" : "image/png";
         xong.add(j.id);
-        if (!(await report(j.id, {}, { bytes: out, type: otype, name: path.basename(fp) }))) await report(j.id, { error: "Gửi ảnh kết quả lên pettaito.com thất bại" });
+        // xếp hàng gửi, không đứng chờ gửi xong mới tải ô kế. Gửi lần lượt từng ô: 2 ô cuối tới cùng lúc thì máy chủ ghép 2 lần
+        conGui++;
+        gui = gui.then(() => guiO(j.id, out, path.basename(fp))).finally(() => conGui--);
       }
-      const st = await wc.executeJavaScript(STATE, true).catch(() => null);
+      const st = await wc.executeJavaScript(STATE, true, 45_000).catch(() => null);
       if (st && st.fail) break;
       if (st && st.done && !doneAt) doneAt = Date.now();
       if (doneAt && Date.now() - doneAt > 90_000) break; // trang báo xong hết mà sổ việc thiếu ô: các ô thiếu chạy lại từng ô
-      if (Date.now() - lastStep > 30_000) {
+      // đang gửi ảnh thì im: plugin thấy app im mà vẫn hỏi việc đều là biết đang nghẽn ở khâu gửi
+      if (!conGui && Date.now() - lastStep > 30_000) {
         lastStep = Date.now();
         for (const j of jobs) if (!xong.has(j.id)) await report(j.id, { step: `Topaz Web đang chạy ${set.name} (${n} ô 1 lượt, xong ${xong.size}/${n})` });
       }
@@ -659,6 +783,7 @@ async function runLo(jobs) {
   try {
     await lam();
   } finally {
+    await gui;
     try {
       if (!wc.isDestroyed() && wc.debugger.isAttached()) wc.debugger.detach();
     } catch {
@@ -731,11 +856,12 @@ async function runCanva(job) {
   const w = new BrowserWindow({ show: false, width: 1440, height: 960, webPreferences: { partition: "persist:web-canva", backgroundThrottling: false, spellcheck: false } });
   const wc = w.webContents;
   HIDDEN.add(wc.id);
+  canhCuaSo(wc);
   wc.setAudioMuted(true);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pt-cva-"));
   try {
     await report(job.id, { step: "đang mở Canva ẩn" });
-    await w.loadURL("https://www.canva.com/features/background-remover/").catch(() => {});
+    await taiTrang(w, "https://www.canva.com/features/background-remover/");
     const one = { name, type, b64: bytes.toString("base64") };
     // 1) đưa thẳng vào ô chọn file của trang (không bấm nút Upload), chờ trang có ô chọn file
     let r1 = "none";
