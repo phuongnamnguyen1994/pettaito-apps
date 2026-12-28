@@ -388,9 +388,9 @@ async function realType(wc, sel, text) {
 }
 
 /** chọn 1 workflow theo tên: tab có sẵn thì bấm tab, không thì More -> tìm -> chọn. Trả { ok, lab } */
-async function chonWorkflow(wc, name, slug) {
+async function chonWorkflow(wc, name, slug, thu = 3) {
   const find = () => wc.executeJavaScript(`${WF_FIND}(${JSON.stringify(name)}, ${JSON.stringify(String(slug || "").replace(/_/g, "-"))})`, true).catch(() => ({ tab: false, tabs: [] }));
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < thu; i++) {
     let f = await find();
     if (f.tab) {
       await realClick(wc, "[data-pt=wf-tab]");
@@ -408,7 +408,7 @@ async function chonWorkflow(wc, name, slug) {
     const it = String(await wc.executeJavaScript(`${WF_ITEM}(${JSON.stringify(name)})`, true).catch(() => "none"));
     if (it !== "ok") {
       await wc.executeJavaScript(`document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }))`, true).catch(() => {});
-      if (i === 2) return { ok: false, lab: `không thấy workflow "${name}" trong More (thấy: ${it})` };
+      if (i === thu - 1) return { ok: false, lab: `không thấy workflow "${name}" trong More (thấy: ${it})` };
       await sleep(800);
       continue;
     }
@@ -423,21 +423,38 @@ async function chonWorkflow(wc, name, slug) {
 
 /**
  * Mở đúng tab Upscaler và BIẾT CHẮC đã sang tab đó. 28/12: bấm tab một lần rồi đi tiếp, tab không đổi nên trang vẫn ở
- * Upscaler khác, không có ô Model của Bloom 2 → hỏng cả tấm. Dấu hiệu chắc nhất là ô Model riêng của tab (o).
+ * Upscaler khác, không có ô Model của Bloom 2 → hỏng cả tấm. dung(ô đang hiện) = đã đúng tab chưa.
  * Tab không nằm sẵn trên trang (Topaz đẩy vào "More") thì tìm trong More.
  */
-async function moTab(wc, ten, slug, o, lan, ms) {
-  const co = async () => o in (await wc.executeJavaScript(LABELS, true).catch(() => ({})));
+async function moTab(wc, { ten, slug, dung }, lan, ms) {
+  const co = async () => dung(await wc.executeJavaScript(LABELS, true).catch(() => ({})));
   const cho = async (t) => {
     for (const h = Date.now() + t; Date.now() < h; await sleep(500)) if (await co()) return true;
     return co();
   };
   if (await co()) return true;
   for (let i = 0; i < lan; i++) {
-    if (!(await realClick(wc, `[data-testid=workflow-tab-${slug}]`))) await chonWorkflow(wc, ten, slug);
+    // không có tab sẵn, trong More cũng không có: tài khoản này không có workflow đó, thôi luôn để thử cách khác
+    if (!(await realClick(wc, `[data-testid=workflow-tab-${slug}]`)) && !(await chonWorkflow(wc, ten, slug, 1)).ok) return false;
     if (await cho(ms)) return true;
   }
   return false;
+}
+/**
+ * Các cách mở đúng model, theo thứ tự nên thử. Topaz có 2 workflow cùng chạy được Bloom 2, tài khoản hiện cái này, tài khoản hiện cái kia
+ * (28/12, máy bé Mười: chỉ có tab wonder, image-hdr, standard-upscaler, bloom-2, denoise-max):
+ *  - "Creative Upscaler": chọn model trong ô Creative Model
+ *  - "Bloom 2" riêng một tab: mở tab là đã đúng model, có thể không còn ô Creative Model
+ */
+async function cachMo(wc, job) {
+  if (!CREATIVE.has(job.model)) return [{ ten: "Standard Upscaler", slug: "standard-upscaler", dung: (L) => "param-select-model" in L }];
+  const name = MODEL_NAME[job.model];
+  const chung = { ten: "Creative Upscaler", slug: "creative-upscaler", dung: (L) => "param-creative-model" in L };
+  // ô Model của Standard Upscaler còn hiện (mà không phải đúng model này) = chưa rời tab cũ
+  const dung = (L) => (!("param-select-model" in L) || L["param-select-model"] === name) && ["param-creative-model", "param-scale", "param-creativity-strength"].some((o) => o in L);
+  const rieng = { ten: name, slug: job.model.replace(/_/g, "-"), rieng: true, dung };
+  const coTab = (c) => wc.executeJavaScript(`!!document.querySelector('[data-testid=workflow-tab-${c.slug}]')`, true).catch(() => false);
+  return !(await coTab(chung)) && (await coTab(rieng)) ? [rieng, chung] : [chung, rieng];
 }
 /** trang đang có gì, để câu báo lỗi nói rõ vì sao */
 const TRANG = `(() => {
@@ -458,17 +475,25 @@ async function setupTopaz(wc, job) {
     return { ok: true, lab: c.lab, name };
   }
   const creative = CREATIVE.has(job.model);
-  const tab = creative ? ["Creative Upscaler", "creative-upscaler", "param-creative-model"] : ["Standard Upscaler", "standard-upscaler", "param-select-model"];
+  const cach = await cachMo(wc, job);
+  let tab = cach[0];
   const S = Number(job.scale);
   // chọn tab trước khi đưa ảnh vào (đổi tab sau có thể làm mất ảnh)
-  await moTab(wc, ...tab, 2, 2500);
+  if (!(await moTab(wc, tab, 2, 2500)) && cach[1] && (await moTab(wc, cach[1], 1, 2500))) tab = cach[1];
   const dua = async () => String(await wc.executeJavaScript(`${UPLOAD}(${JSON.stringify(job.__files || job.__file)})`, true));
   let r = await dua();
   if (r.startsWith("loi|")) return { err: r.slice(4) };
   // có trang chỉ hiện ô cài đặt sau khi nhận ảnh: soát lại, còn sai tab thì đổi tab rồi đưa ảnh vào lại
-  if (!(await moTab(wc, ...tab, 0, 0)) && (await sleep(2500), !(await moTab(wc, ...tab, 0, 0)))) {
-    if (!(await moTab(wc, ...tab, 3, 5000)))
-      return { ok: false, mo: true, lab: `không mở được ${tab[0]}; ${await wc.executeJavaScript(TRANG, true).catch(() => "?")}`, name: MODEL_NAME[job.model] };
+  if (!(await moTab(wc, tab, 0, 0)) && (await sleep(2500), !(await moTab(wc, tab, 0, 0)))) {
+    let duoc = false;
+    for (const c of cach) {
+      duoc = await moTab(wc, c, 2, 5000);
+      if (!duoc) continue;
+      tab = c;
+      break;
+    }
+    if (!duoc)
+      return { ok: false, mo: true, lab: `không mở được ${cach.map((c) => c.ten).join(" / ")}; ${await wc.executeJavaScript(TRANG, true).catch(() => "?")}`, name: MODEL_NAME[job.model] };
     if (await wc.executeJavaScript(`(() => { const b = document.querySelector('[data-testid=submit-button]'); return !b || b.disabled; })()`, true).catch(() => true)) {
       r = await dua();
       if (r.startsWith("loi|")) return { err: r.slice(4) };
@@ -484,7 +509,7 @@ async function setupTopaz(wc, job) {
   //  - còn lại (Color, Face): có thì đặt, không có / không đặt được thì để mặc định của Topaz và ghi chú lại
   const ds = creative
     ? [
-        { o: "param-creative-model", ten: "Model", ids: [CREATIVE_OPT[job.model]], v: MODEL_NAME[job.model], phai: true, canCo: true },
+        { o: "param-creative-model", ten: "Model", ids: [CREATIVE_OPT[job.model]], v: MODEL_NAME[job.model], phai: true, canCo: !tab.rieng },
         { o: "param-scale", ten: "Scale", ids: [`${S}x`], v: new RegExp(`^${S}x?$`), phai: true, canCo: true },
         { o: "param-creativity-strength", ten: "Độ sáng tạo", ids: [st], v: STRENGTH_NAME[st], phai: true },
         { o: "param-outputs", ten: "Số ảnh", ids: ["1"], v: "1", phai: true },
